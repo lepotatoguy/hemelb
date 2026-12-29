@@ -2,6 +2,9 @@
 # the HemeLB team and/or their institutions, as detailed in the
 # file AUTHORS. This software is provided under the terms of the
 # license in the file LICENSE.
+
+# cython: language_level=3
+
 cimport numpy as np
 from hlb.utils cimport xdr
 

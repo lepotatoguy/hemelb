@@ -5,18 +5,20 @@
 
 # HemeLB geometry generation tool
 
-This tool turns a closed STL surface of a vessel into the two input files
-HemeLB needs: the voxelised geometry (`.gmy`) and a configuration (`.xml`).
-It has a GUI, `hlb-gmy-gui`, for placing inlets, outlets and the seed point
-by eye, and a command-line version, `hlb-gmy-cli`, for scripts and for
-repeating a setup saved in a profile (`.pr2`). It used to be called the
-"setuptool", so you may see that name in older files.
+The geometry tool converts a vessel STL surface into the two inputs HemeLB
+requires: a voxelised lattice file (`.gmy`) and a version 5 configuration file
+(`.xml`). It ships with a graphical editor (`hlb-gmy-gui`) for placing inlets,
+outlets, and the seed point interactively, and a command-line generator
+(`hlb-gmy-cli`) for reproducible and scripted runs from a `.pr2` profile.
+*(Older files refer to this tool as the "setuptool".)*
+
+**Contents:** [Install](#install) · [Test](#test) · [Run GUI](#run-gui) · [Closed or open STL surfaces](#preparing-the-surface-closed-or-open) · [Command-line generator](#run-the-command-line-generator) · [Regenerate from STL](#regenerate-the-case-from-stl-optional) · [Profile format (`.pr2`)](#profile-pr2-files)
 
 ## Install
 
-The easiest way is the install script, which installs the geometry tool and
-the Python tools into a conda environment called `gmy-tool`
-([Installing HemeLB](install.md)):
+The recommended setup uses [the install script](install.md), which installs
+both the geometry tool and Python tools into a locked `gmy-tool` conda
+environment:
 
 ```sh
 Scripts/install_hemelb.sh
@@ -26,34 +28,37 @@ hlb-gmy-cli --help
 
 ### Installing the geometry tool manually
 
-The tool needs VMTK 1.5, which is easiest to get from conda-forge. VMTK 1.5
-is only published for Linux (x86_64) and Intel macOS with Python 3.8 to
-3.11, so the tool supports those Python versions. The exact tested
-environment is in `geometry-tool/conda-lock/` (every package pinned); the
-main packages and their versions are also in
-`geometry-tool/conda-environment.yml` and in the `INSTALL` file. You also
-need a C++20 compiler (Xcode Command Line Tools on macOS, `build-essential`
-on Ubuntu).
+The repository pins a complete conda environment in
+`geometry-tool/conda-lock/` (and lists main package versions in
+`geometry-tool/conda-environment.yml` and [INSTALL](../../INSTALL)). You also
+need a C++20 compiler (Xcode Command Line Tools on macOS, `build-essential` on
+Ubuntu).
 
-Run from the repository root and choose one platform lock. On Apple Silicon,
-install Rosetta 2 first if it is unavailable, and create the Intel environment
-with `CONDA_SUBDIR=osx-64`:
+> [!NOTE]
+> **VMTK is optional.** When VMTK 1.5 is installed (as in the locked Python
+> 3.8–3.11 conda environments for `linux-64` and `osx-64`), the tool uses VMTK
+> for surface capping. When VMTK is absent (for example on Python 3.12/3.13 or
+> native Apple Silicon environments), `OutputGeneration` automatically falls
+> back to a pure-VTK boundary-loop capper.
+
+Run from the repository root and choose the matching platform lock. On Apple
+Silicon, install Rosetta 2 first if absent and create the `osx-64` environment:
 
 ```sh
-# macOS (Intel or Apple Silicon)
+# macOS (Intel or Apple Silicon via Rosetta 2)
 CONDA_SUBDIR=osx-64 conda create -n gmy-tool --file geometry-tool/conda-lock/osx-64.txt
 conda activate gmy-tool
 conda config --env --set subdir osx-64
 ```
 
-On Linux x86_64 instead:
+On Linux `x86_64`:
 
 ```sh
 conda create -n gmy-tool --file geometry-tool/conda-lock/linux-64.txt
 conda activate gmy-tool
 ```
 
-Then install both packages against that environment's locked dependencies:
+Install both packages against the locked environment dependencies:
 
 ```sh
 export CMAKE_PREFIX_PATH="$CONDA_PREFIX"
@@ -61,56 +66,51 @@ python -m pip install --no-deps --no-build-isolation ./python-tools
 python -m pip install --no-deps --no-build-isolation ./geometry-tool
 ```
 
-`--no-deps` keeps pip from replacing conda packages. `--no-build-isolation`
-builds against the environment's NumPy, Cython, and build tools. This matches
-the install script. An isolated pip build instead uses the pins in
-`geometry-tool/pyproject.toml`.
+- `--no-deps` prevents `pip` from upgrading or replacing locked conda packages.
+- `--no-build-isolation` builds against the environment's NumPy, Cython, and
+  pybind11 (an isolated build uses `geometry-tool/pyproject.toml`).
+- CMake searches `$CONDA_PREFIX` first for CGAL 5, Boost, and VTK, and applies
+  the CGAL 5.6 Clang header workaround to a build-local copy only.
 
-The tool's `setup.py` recognizes VMTK installed by conda. Its CMake searches
-the environment for CGAL, Boost, and VTK before system copies. The CGAL 5.6
-header workaround is applied to a build-local copy, leaving the installed
-header unchanged. Explicit locks are platform-specific; another platform needs
-its own available packages and validation rather than either existing lock.
-
-**macOS GUI.** On macOS a GUI program must run with a "framework" build of
-Python, otherwise `hlb-gmy-gui` stops with "This program needs access to the
-screen". Fix the launcher once after installing:
+**macOS GUI launcher.** macOS requires a framework Python build to open GUI
+windows (otherwise `hlb-gmy-gui` exits with `"This program needs access to the
+screen"`). Configure the launcher once after installing:
 
 ```sh
-# python.app is already included in the macOS lock
+# python.app is already included in geometry-tool/conda-lock/osx-64.txt
 python geometry-tool/macos-fix-gui-launcher.py
 ```
 
-**Without conda.** The geometry-tool CI installs VMTK through
-[hemelb-codes/vmtk-build](https://github.com/hemelb-codes/vmtk-build). See the
-[workflow](../../.github/workflows/gmy-tool.yml) for that separate setup.
-Do not combine native solver dependencies with an Intel geometry environment
-on Apple Silicon.
+**Without conda.** The [geometry-tool CI workflow](../../.github/workflows/gmy-tool.yml)
+shows a non-conda setup using [hemelb-codes/vmtk-build](https://github.com/hemelb-codes/vmtk-build).
+On Apple Silicon, never mix an Intel `osx-64` geometry environment with a
+native `arm64` solver build.
 
 ## Test
 
-With the environment active:
+Activate `gmy-tool` and run `pytest` **from `geometry-tool/tests/`** (running
+from `geometry-tool/` would shadow the installed compiled extension with the
+source tree):
 
 ```sh
 cd geometry-tool/tests
 pytest
 ```
 
-Run the tests from `tests/`, not from `geometry-tool/`: from there Python
-would import the source folder, which lacks the compiled extension. The GUI
-tests are skipped if wxPython is not installed, and window layout tests need
-a display. On macOS, run them with the framework interpreter:
+GUI tests skip when wxPython is absent, and layout tests require a display. On
+macOS, run them with the framework interpreter:
 
 ```sh
 "$CONDA_PREFIX/python.app/Contents/MacOS/python" -m pytest
 ```
 
-The [developer notes](../dev/README.md#how-to-run-the-tests) list all test suites.
+See [Developer guide — How to run the tests](../dev/README.md#how-to-run-the-tests)
+for all suites.
 
 ## Run GUI
 
-Activate the environment, then run `hlb-gmy-gui`. Use `--help` to list startup
-options. A saved profile can be reopened directly:
+Activate the environment and launch `hlb-gmy-gui` (pass `--help` for all
+flags):
 
 ```sh
 hlb-gmy-gui --profile vessel.pr2
@@ -118,237 +118,196 @@ hlb-gmy-gui --profile vessel.pr2
 
 | Option | Purpose |
 | :--- | :--- |
-| `--profile PATH` | Load a saved profile |
-| `--stl PATH` | Select the input surface |
-| `--geometry PATH` | Set the GMY output path |
-| `--xml PATH` | Set the XML output path |
+| `--profile PATH` | Open an existing `.pr2` or legacy `.pro` profile |
+| `--stl PATH` | Pre-select the input STL surface |
+| `--geometry PATH` | Set the output `.gmy` path |
+| `--xml PATH` | Set the output `.xml` path |
 
-The tool opens with room for the editor and preview. The tools panel scrolls
-when the window is too short to show the output controls. **Fit** frames the
-geometry; **X**, **Y**, and **Z** switch the view immediately.
+The tools panel scrolls automatically on small windows, keeping focused
+controls in view. Use **Fit** to frame the mesh and **X**, **Y**, or **Z** for
+axis-aligned views.
 
-A typical session:
+### Typical GUI workflow
 
-1. **Choose** the STL (or **Open Profile**, which accepts `.pr2` and legacy
-   `.pro` files, to continue earlier work) and set
-   its units. The voxel size is set to the surface's average edge length;
-   change it, or press **Reset** to go back to that value.
-2. **Add Inlet** / **Add Outlet**, then **Place** each one on the surface and
-   adjust its centre, normal (pointing into the fluid) and radius. Pressure
-   holds the cosine boundary condition: `x` is the mean and `y` the amplitude
-   (mmHg), `z` the phase in radians. The label under it shows the resulting
-   equation.
-3. Use **Place** to pick a seed position on the visible surface, then **Finish**.
-   Adjust its coordinates to put the seed strictly inside the fluid volume.
-   Surface picking alone does not select an interior point. For the bundled
-   cylinder, the seed is `(0, 0, 0)` in millimetres.
-4. Choose the output `.gmy` and `.xml` files; **Generate** becomes available
-   when all inputs are valid. Problems and warnings are shown in a message
-   box.
-5. **Save Profile** so you can repeat or script the run with `hlb-gmy-cli`.
+1. **Choose** an STL file (or **Open Profile** for `.pr2`/`.pro`) and select
+   its units (`m`, `mm`, or `µm`). Voxel size defaults to the mesh's average
+   edge length; edit it or click **Reset**.
+2. **Add Inlet** / **Add Outlet**, then **Place** each iolet on the surface
+   and adjust its centre, inward normal (pointing into the fluid), and radius.
+   Select a **Boundary Condition** preset:
+   - `pressure_cosine`: `x` mean (`mmHg`), `y` amplitude (`mmHg`), `z` phase (`rad`).
+   - `velocity_parabolic`: peak velocity (`MaxSpeed`, `m/s`).
+   - `velocity_womersley`: pressure-gradient amplitude (`mmHg/m`) and Womersley number.
+3. Adjust simulation timing in the **Timing** panel (`TimeStepSeconds`,
+   `DurationSeconds`, `PulsePeriodSeconds`).
+4. Click **Place** for the seed point, pick a surface reference, click
+   **Finish**, and adjust coordinates so the seed lies **strictly inside** the
+   fluid volume (for the bundled cylinder: `(0, 0, 0)` in `mm`).
+5. Set output `.gmy` and `.xml` paths and click **Generate**. Validation
+   errors and geometry warnings appear in a message box.
+6. Click **Save Profile** to store a `.pr2` file for scripted runs with
+   `hlb-gmy-cli`.
 
-The **DEBUG** button, which opens the Python debugger, only appears when
-`hlb-gmy-gui` is started from a terminal, since the debugger reads commands
-from there.
-
-The mesh preview stays empty until an STL file has loaded. If VTK
-reports an STL reading or pipeline error after a file is selected,
-check the file and the error instead of ignoring it.
-
+> [!NOTE]
+> The **DEBUG** button (Python debugger) appears only when `hlb-gmy-gui` is
+> launched from a terminal. The preview remains empty until an STL loads; do
+> not ignore VTK reader errors if loading fails.
 
 ## Preparing the surface: closed or open
 
-The STL can be **closed** (sealed at the vessel ends, like a can) or **open**
-(ends left open, like a pipe). Both give the same geometry, because the
-tool closes open ends itself:
+Both **closed** (end-capped) and **open** (pipe-ended) STL surfaces produce
+identical geometries because the generator caps openings automatically:
 
-1. Every hole in the surface is filled with a flat triangulated cap, marked
-   as **wall**.
-2. Each inlet and outlet then removes the part of the surface behind its
-   plane and inside its radius, and caps that opening as the inlet or
-   outlet.
-3. The piece of surface closest to the seed point is kept and voxelised.
+1. Every hole in the surface is sealed with a flat triangulated **wall** cap.
+2. Each inlet/outlet clips the surface behind its plane within its radius and
+   caps that opening with the iolet ID.
+3. The surface component closest to the seed point is kept and voxelised.
 
-Tested on a 10 mm long, 1 mm radius tube, with iolets of radius 1.5 mm and
-a 0.1 mm voxel size:
+Verified on a `10 mm` long, `1 mm` radius tube (`1.5 mm` iolet radius, `0.1 mm`
+voxel size):
 
-| Iolet position | Closed tube | Open tube |
-| --- | --- | --- |
-| Inside the vessel, 0.5 mm from each end | 30,968 fluid sites, 316 inlet and 316 outlet sites | identical |
-| Exactly at the ends | 31,600 fluid sites, 316 inlet and 316 outlet sites | identical |
-| 0.5 mm beyond the ends | 31,600 fluid sites, **no inlet or outlet sites** | identical |
+| Iolet placement | Closed tube | Open tube |
+| :--- | :--- | :--- |
+| Inside vessel (`0.5 mm` from each end) | 30,968 fluid sites, 316 inlet, 316 outlet | Identical |
+| Exactly at vessel ends | 31,600 fluid sites, 316 inlet, 316 outlet | Identical |
+| `0.5 mm` beyond vessel ends | 31,600 fluid sites, **0 inlet / 0 outlet** | Identical |
 
-What this means in practice:
+Practical rules:
 
-- **Put an iolet on every end where flow enters or leaves.** An open end
-  without an iolet is filled as wall, so that branch becomes a dead end,
-  without any warning.
-- **Place each iolet on the vessel end or slightly inside it**, with its
-  normal pointing into the fluid. An iolet beyond the end of the surface
-  opens nothing; the tool warns that it "lies outside the vessel".
-- **Make the iolet radius larger than the vessel.** An iolet that cannot
-  reach the wall cuts nothing; the tool warns that it "does not reach the
-  surface".
-- Automatic caps are flat triangulations of each opening. An iolet placed
-  slightly inside the vessel removes the automatic cap at that end (the
-  "inside" row above), which avoids relying on it for irregular or
-  non-planar openings (not tested here).
-- Holes elsewhere in the wall are filled the same way, as wall. Check the
-  generated geometry if the surface has gaps.
+- **Place an iolet on every flow opening.** Any open end without an iolet is
+  capped as a solid wall silently.
+- **Place iolets at or slightly inside the ends** with normals pointing into
+  the fluid. Slightly inset iolets cut cleanly past irregular end caps; iolets
+  outside the vessel trigger a `"lies outside the vessel"` warning.
+- **Size iolet radii comfortably larger than the local vessel radius.** An
+  iolet that misses the wall warns `"does not reach the surface"`, and one
+  barely reaching the wall (`> 0.9 × radius`) warns `"only just reaches the
+  surface"`.
+- **Inspect unintended wall holes:** holes in the vessel wall are also capped
+  as wall.
 
 ## Run the command-line generator
 
-`hlb-gmy-cli` does what the GUI's "Generate" button does, without a window.
-Save a `.pr2` profile in the GUI, then run:
+`hlb-gmy-cli` runs the same validation and generation pipeline as the GUI's
+**Generate** button, headless:
 
 ```sh
 hlb-gmy-cli example.pr2
 ```
 
-The profile supplies the input STL and the output GMY/XML filenames. Keep the
-STL beside the profile when `StlFile` contains just its filename. If it is
-missing, the command reports the expected STL path and stops.
+Keep the STL beside the profile when `StlFile` is a relative filename. Any
+profile field can be overridden for a single run without modifying the `.pr2`
+file (`hlb-gmy-cli --help` shows all options):
 
-Command-line options can override profile settings for a single run;
-`hlb-gmy-cli --help` lists them all.
-
-```
+```text
 hlb-gmy-cli PROFILE [--stl PATH] [--stl-units {m,mm,um}] [--seed X Y Z]
                     [--voxel METRES] [--timestep SECONDS] [--period SECONDS]
-                    [--duration SECONDS] [--geometry PATH] [--xml PATH]
+                    [--duration SECONDS]
+                    [--inlet-condition {pressure_cosine,velocity_parabolic,velocity_womersley}]
+                    [--inlet-max-speed M_PER_S] [--inlet-pgrad-amp MMHG_PER_M]
+                    [--inlet-womersley ALPHA]
+                    [--geometry PATH] [--xml PATH]
 ```
 
-### What a run does
+### Generation pipeline
 
-1. **Load the profile** (`.pr2` YAML, or legacy `.pro`). Relative paths in it
-   are resolved from the profile's folder. Setting the STL computes its
-   average edge length, which becomes the voxel size if the profile has none.
-2. **Apply overrides** from the command line. The profile file itself is not
-   changed.
-3. **Check the inputs.** The STL must exist, the voxel size must be
-   positive, the seed point must be set, and the outputs must end in `.gmy`
-   and `.xml` in folders that exist. Problems are reported together and the
-   command exits with status 2. The GUI's Generate button runs the same
-   checks and shows problems in a message box.
-4. **Clip and cap the surface.** At each inlet and outlet the surface is cut
-   by the iolet's plane and a sphere of the iolet's radius, the opening is
-   capped and labelled with the iolet's id, and the surface piece closest
-   to the seed point is kept.
-5. **Voxelise.** The capped surface is scaled by the voxel size and every
-   lattice site is classified as fluid or solid, in blocks of 8x8x8 sites.
-   The domain leaves at least one solid site beyond the surface on each side.
-6. **Warn about silent problems** (see "Things to watch"): an iolet that
-   cannot reach the surface or lies beyond the end of the vessel, or a seed
-   point outside the capped surface.
-   Warnings do not stop generation.
-7. **Write the `.gmy`** and then the **`.xml`**, and print the setup time.
+1. **Load profile** (`.pr2` YAML or legacy `.pro`), resolving relative paths
+   from the profile's directory.
+2. **Apply CLI overrides** without editing the source profile.
+3. **Validate inputs:** checks STL readability, positive voxel size and
+   timing, valid seed point, valid iolet presets, non-zero normals, and
+   existing output directories (exiting with status `2` on error).
+4. **Clip and cap** each inlet/outlet and keep the surface component closest
+   to the seed point.
+5. **Voxelise** into `8×8×8` site blocks with at least one solid padding site
+   around every side.
+6. **Warn on silent geometry traps** (iolet outside vessel, iolet not/barely
+   reaching wall, seed outside capped surface) without aborting generation.
+7. **Write `.gmy` atomically** (via temporary file + rename) and write `.xml`.
 
-### Options
+### CLI options
 
 | Option | Profile field | Meaning |
-| --- | --- | --- |
-| `PROFILE` | | `.pr2` or `.pro` file to start from |
-| `--stl PATH` | `StlFile` | Surface to voxelise. A new STL resets the voxel size to its average edge length unless `--voxel` is also given. |
-| `--stl-units {m,mm,um}` | `StlFileUnitId` (0, 1, 2) | Units of the STL coordinates. The seed point and the profile's iolet centres and radii use the same units. |
-| `--seed X Y Z` | `SeedPoint` | A point inside the fluid, in STL units. Used only to pick which surface piece to keep after each iolet cut. |
-| `--voxel METRES` | `VoxelSize` (STL units) | Lattice spacing, given in metres. Halving it gives about 8 times the sites. |
-| `--timestep SECONDS` | `TimeStepSeconds` | Written to the XML. Not adjusted when the voxel size changes. |
-| `--period SECONDS` | `PulsePeriodSeconds` | Period of the cosine pressure at every inlet and outlet; 1 s if not set. |
-| `--duration SECONDS` | `DurationSeconds` | Number of steps in the XML is `round(duration / time step)`. |
-| `--geometry PATH` | `OutputGeometryFile` | Geometry output. Relative to the current folder, not the profile's. |
-| `--xml PATH` | `OutputXmlFile` | XML output. Relative to the current folder. It refers to the geometry by a path relative to itself. |
+| :--- | :--- | :--- |
+| `PROFILE` | — | Input `.pr2` or `.pro` profile |
+| `--stl PATH` | `StlFile` | Override surface mesh (resets voxel size to mean edge length unless `--voxel` is given) |
+| `--stl-units {m,mm,um}` | `StlFileUnitId` (`0`, `1`, `2`) | Units for STL, seed point, iolet centres, and iolet radii |
+| `--seed X Y Z` | `SeedPoint` | Interior fluid point in STL units |
+| `--voxel METRES` | `VoxelSize` | Lattice spacing in **metres** (halving multiplies site count by ~8×) |
+| `--timestep SECONDS` | `TimeStepSeconds` | Time step written to XML (not auto-scaled when `--voxel` changes) |
+| `--period SECONDS` | `PulsePeriodSeconds` | Cosine pressure / Womersley period for all iolets (default `1 s`) |
+| `--duration SECONDS` | `DurationSeconds` | Total time; XML `steps = round(duration / timestep)` |
+| `--inlet-condition TYPE` | `ConditionType` | Override all inlets: `pressure_cosine`, `velocity_parabolic`, or `velocity_womersley` |
+| `--inlet-max-speed V` | `MaxSpeed` | Peak speed (`m/s`) for `velocity_parabolic` inlets |
+| `--inlet-pgrad-amp A` | `PressureGradientAmplitude` | Pressure gradient amplitude (`mmHg/m`) for `velocity_womersley` inlets |
+| `--inlet-womersley W` | `WomersleyNumber` | Dimensionless Womersley number for `velocity_womersley` inlets |
+| `--geometry PATH` | `OutputGeometryFile` | Output `.gmy` path (relative to current working directory) |
+| `--xml PATH` | `OutputXmlFile` | Output `.xml` path (relative to current working directory; links `.gmy` relatively) |
 
-### What the XML contains
+### What the generated XML contains
 
-| Element | Source |
-| --- | --- |
+| XML element | Source |
+| :--- | :--- |
 | `simulation/step_length`, `steps` | `TimeStepSeconds`, `round(DurationSeconds / TimeStepSeconds)` |
-| `simulation/voxel_size`, `origin` | Voxel size and domain origin, in metres |
-| `simulation/stresstype` | Always 1 |
-| `geometry/datafile` | Path of the `.gmy`, relative to the XML |
-| `inlets/inlet`, `outlets/outlet` | One per iolet: a `pressure`/`cosine` condition with `mean` = Pressure.x (mmHg), `amplitude` = Pressure.y (mmHg), `phase` = Pressure.z (rad), `period` = `PulsePeriodSeconds` (1 s if not set); the iolet `normal`; its centre in metres as `position` |
+| `simulation/voxel_size`, `origin` | Voxel size and computed domain origin (`m`) |
+| `simulation/stresstype` | `1` |
+| `geometry/datafile` | Relative path from the `.xml` to the `.gmy` |
+| `inlets/inlet`, `outlets/outlet` | Cosine pressure (default), parabolic velocity, or Womersley velocity per iolet preset, plus `normal` and `position` (`m`) |
 | `visualisation` | Fixed defaults |
-| `initialconditions` | Uniform pressure 0 mmHg |
+| `initialconditions` | Uniform pressure `0 mmHg` |
 
-There is no `<properties>` section, so HemeLB writes no field output until
-you add one (see [XmlConfiguration.md](XmlConfiguration.md)). Inlet and
-outlet types other than cosine pressure also have to be edited by hand.
+> [!TIP]
+> Generated XML contains no `<properties>` section, so HemeLB writes no field
+> files until you add one (see [XML configuration](XmlConfiguration.md#extracted-properties)).
+> If you use velocity inlets, make sure your HemeLB executable was compiled
+> with `-DHEMELB_INLET_BOUNDARY=LADDIOLET`.
 
-### Checking the result
+### Verify the generated files
 
-```
-hlb-gmy-countsites output.gmy        # number of fluid sites
-hlb-gmy-selfconsistent output.gmy    # checks the file's internal consistency
+```sh
+hlb-gmy-countsites output.gmy
+hlb-gmy-selfconsistent output.gmy
+hemelb-confcheck --check-geometry output.xml
 mpirun -n 4 hemelb -in output.xml -out results
 ```
 
 ### Things to watch
 
-These were found by running the tool on the test profiles in the repository.
-
-- **Seed point.** After clipping, the tool checks that the seed point is
-  inside the capped surface and prints a warning if it is not (the GUI shows
-  it in a message box). Generation still goes ahead, because on a simple
-  vessel the result can be correct; on branched geometries the wrong piece
-  may have been kept.
-- **Iolet position.** An iolet placed beyond the end of the surface opens
-  nothing and leaves that end closed; the tool warns that it "lies outside
-  the vessel". See "Preparing the surface" above.
-- **Iolet radius.** An iolet only cuts the vessel if the surface comes within
-  its radius of its centre. If it does not, the tool warns that the iolet
-  "does not reach the surface" and that end of the vessel stays closed (on
-  the test vessel a too-small inlet changed the fluid site count from 6,803
-  to 7,797). The check uses the nearest wall, so an off-centre iolet on a
-  non-circular vessel can still cut only part of the cross-section without a
-  warning; make iolet radii comfortably larger than the vessel. An iolet
-  whose radius only just exceeds the distance to the wall (more than 0.9 of
-  its radius) gets an "only just reaches the surface" warning: the Poiseuille
-  sample profile in `Code/tests/pythontests/resources` (radius 0.75 mm in a
-  pipe of the same width) produced a pipe with no inlet or outlet sites.
-- **Voxel size and units.** `--voxel` is in metres whatever the STL units.
-  Reading a millimetre STL as metres (`--stl-units m`) with a fine voxel size
-  makes the grid a thousand times too large; the writer then stops with
-  "Geometry header is too large for the file writer".
-- **Time step.** Changing the voxel size does not change the time step.
-  Choose the time step for the new grid yourself.
-- **Output folders** must already exist.
+- **Seed outside capped surface:** triggers a warning; simple tubes may still
+  succeed, but branched vessels can select the wrong component.
+- **Iolet position & radius:** ensure every iolet cuts cleanly across the full
+  cross-section (especially on non-circular vessels, where the nearest-wall
+  check only inspects the closest point).
+- **Units mismatch on `--voxel`:** `--voxel` is always in **metres**. Reading
+  a millimetre STL as metres (`--stl-units m`) inflates the grid 1,000× and
+  fails with `"Geometry header is too large for the file writer"`.
+- **Time step & stability:** changing voxel size does not adjust
+  `TimeStepSeconds`; verify `tau` with `hemelb-confcheck`.
+- **Existing output directories:** output folders must exist before running.
 
 ### Legacy `.pro` profiles
 
-Convert a legacy `.pro` profile to `.pr2` with:
+Convert an older `.pro` pickle profile to YAML `.pr2`:
 
-```
+```sh
 hlb-pro2pr2 old-profile.pro new-profile.pr2
 ```
 
-If the output name is omitted, the new file is written next to the old one
-with a `.pr2` extension. The converter can also be run as
-`python -m HlbGmyTool.scripts.pro_to_pr2`.
+Omitting the output path writes `<input>.pr2` alongside the source file. You
+can also run `python -m HlbGmyTool.scripts.pro_to_pr2` (or `hlb-config2gmy
+INPUT OUTPUT` for legacy scripts).
 
-`hlb-config2gmy INPUT OUTPUT` does the same conversion (it calls the same
-code) but always needs both file names. It is kept for older scripts.
-
-Notes on legacy `.pro` files:
-
-- A `.pro` file is a Python pickle. It is read with a restricted loader
-  that only accepts the old `HemeLbSetupTool` classes. Any other object in
-  the file is rejected, so opening a profile cannot run arbitrary code.
-- Very old profiles store `Steps` and `Cycles` instead of times. They are
-  converted assuming a 70 beats per minute pulse (period 60/70 s):
-  `TimeStepSeconds = period / Steps` and `DurationSeconds = period * Cycles`.
-  Both fields must be positive, and a profile may not mix the old and new
-  timing fields.
-- Paths to the STL, geometry and XML files are resolved relative to the
-  profile's own folder.
-- An example of the expected output is
+- `.pro` files are read through a restricted unpickler that only allows known
+  `HemeLbSetupTool` classes—arbitrary code execution is blocked.
+- Legacy `Steps`/`Cycles` timing fields convert assuming 70 bpm (`period =
+  60/70 s`) and cannot be mixed with `TimeStepSeconds`/`DurationSeconds`.
+- Example converted profile:
   `Code/tests/pythontests/resources/poiseuille_flow_test.pr2`.
-
 
 ## Regenerate the case from STL (optional)
 
-The copied `first-run.stl` contains a cylinder in millimetres. Its matching
-`first-run.pr2` sets the voxel size, seed point, inlet/outlet clipping planes,
-and pressure conditions. With `gmy-tool` active, run in the first-run folder:
+Inside your copied [quick-start](getting-started.md) folder (`gmy-tool`
+active):
 
 ```sh
 hlb-gmy-cli first-run.pr2
@@ -356,10 +315,9 @@ hlb-gmy-countsites first-run.gmy
 hlb-gmy-selfconsistent first-run.gmy
 ```
 
-The profile names the outputs `first-run.gmy` and `generated.xml`. Regeneration
-replaces `first-run.gmy` in the working folder and writes a new XML with the
-geometry's computed origin. Generated XML has no field
-output; copy the ready example's output requests into it:
+This regenerates `first-run.gmy` and writes `generated.xml`. Copy the
+`<properties>` block from `first-run.xml` into `generated.xml` to enable field
+and checkpoint output:
 
 ```sh
 python - <<'PYCODE'
@@ -373,45 +331,36 @@ tree.write("generated.xml", encoding="utf-8", xml_declaration=True)
 PYCODE
 ```
 
-Optionally check the generated XML with `hemelb-confcheck generated.xml`, then
-start the simulation and convert its output:
+Validate, run, and export:
 
 ```sh
+hemelb-confcheck --check-geometry generated.xml
 mpirun -n 2 hemelb -in generated.xml -out generated-results
 hlb-dump-extracted-properties generated-results/Extracted/whole.xtr generated-whole.csv
 ```
 
-This completes STL/profile to GMY/XML to simulation to field output. Use
-`generated.xml` for the regenerated run, especially after changing voxel size
-or iolet settings. Re-run the geometry generator before adding `<properties>`
-again, so the section is not duplicated.
+Always pair `generated.xml` with the regenerated `first-run.gmy` (and
+regenerate before re-appending `<properties>` so the block is not duplicated).
 
-To edit the surface profile, follow the [GUI workflow](#run-gui).
+## Profile (`.pr2`) files
 
-## Profile (.pr2) files
-
-The geometry tool can save everything it uses to generate a geometry in a
-profile. Saving one is highly recommended, so you can repeat the run later
-(for example with `hlb-gmy-cli`).
-
-It is a YAML file which can be edited manually. Floating point values
-are stored by default in hexadecimal to avoid precision loss
-(using `float.hex()` notation) but can be
-set in decimal if more convenient. Integers (`3`), decimals (`0.5`,
-`1.0e-5`) and exponents without a decimal point (`1e-5`, which YAML reads
-as text) are all accepted.
+Profiles are human-editable YAML files. Floats default to hexadecimal
+(`float.hex()`) for exact round-trips, but standard integers (`3`), decimals
+(`0.5`, `1.0e-5`), and unquoted exponents (`1e-5`) are all accepted. Relative
+paths resolve from the `.pr2` file's directory.
 
 | Field | Meaning |
-| --- | --- |
-| `StlFile` | Input surface |
-| `StlFileUnitId` | Units of the STL: 0 = m, 1 = mm, 2 = µm |
-| `VoxelSize` | Lattice spacing, in STL units |
-| `SeedPoint` (`x`, `y`, `z`) | A point inside the fluid, in STL units |
-| `Iolets` | List of inlets and outlets, each with `Type` (`Inlet` or `Outlet`), `Name`, `Centre`, `Normal` (pointing into the fluid), `Radius` (STL units) and `Pressure` (`x` mean mmHg, `y` amplitude mmHg, `z` phase rad) |
-| `TimeStepSeconds`, `DurationSeconds` | Simulation time step and length |
-| `PulsePeriodSeconds` | Optional. Period of the cosine pressure at every inlet and outlet (default 1 s) |
-| `OutputGeometryFile`, `OutputXmlFile` | Outputs, relative to the profile |
+| :--- | :--- |
+| `StlFile` | Input STL path |
+| `StlFileUnitId` | STL coordinate units: `0` = `m`, `1` = `mm`, `2` = `µm` |
+| `VoxelSize` | Lattice spacing in STL units |
+| `SeedPoint` (`x`, `y`, `z`) | Interior fluid seed point in STL units |
+| `Iolets` | List of `Inlet`/`Outlet` entries with `Name`, `Centre`, `Normal` (inward), `Radius` (STL units), `Pressure` (`x` mean `mmHg`, `y` amplitude `mmHg`, `z` phase `rad`), and optional `ConditionType` (`pressure_cosine`, `velocity_parabolic` with `MaxSpeed`, or `velocity_womersley` with `PressureGradientAmplitude` and `WomersleyNumber`) |
+| `TimeStepSeconds`, `DurationSeconds` | Time step and total duration in seconds |
+| `PulsePeriodSeconds` | Optional period in seconds for cosine pressure / Womersley velocity (default `1 s`) |
+| `OutputGeometryFile`, `OutputXmlFile` | Output paths relative to the profile |
 
-Paths in a profile are interpreted relative to that profile file's location.
+## Next steps
 
-For installation or import failures, see [troubleshooting](troubleshooting.md).
+- Configure field outputs and boundary options in [XML configuration](XmlConfiguration.md).
+- Diagnose import or build errors in [Troubleshooting](troubleshooting.md).

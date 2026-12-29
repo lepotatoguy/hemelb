@@ -1,43 +1,42 @@
 # Build and run HemeLB
 
-Use the [install script](install.md) for a local installation. This guide covers
-manual builds, including clusters where dependencies come from environment
-modules. Run commands from the repository root unless stated otherwise.
+For a local workstation setup, use the [install script](install.md). This
+guide covers manual CMake builds—including HPC clusters with environment
+modules—and running or testing the solver. Run commands from the repository
+root unless noted otherwise.
 
 ## Requirements
 
-- A C++20 compiler; the main application CI matrix uses GCC 11, 12, and 13.
-- CMake 3.13 or newer, as declared by the project.
-- MPI 3.0 or newer, with compiler wrappers and a compatible launcher.
-- The libraries below. Optional models require additional dependencies.
+- **Compiler:** C++20 compiler (CI tests GCC 11, 12, 13 and Clang).
+- **Build tool:** CMake 3.13 or newer.
+- **MPI:** MPI 3.0 or newer with compiler wrappers and a matching launcher.
+- **Libraries:**
 
-| Library | Requirement | Bundled build version |
+| Library | Minimum / requirement | Bundled fallback version |
 | :--- | :--- | :--- |
-| Boost headers | At least 1.77 | 1.77.0 |
-| ParMETIS | 4.x, with METIS | 4.0.2 |
-| TinyXML | 2.x, not TinyXML2 | 2.6.2 |
-| CTemplate | Required | 2.4 |
-| zlib | Required | 1.2.6 |
-| Catch2 | 2.x, when tests are enabled | 2.13.9 |
-| HDF5 | At least 1.8, RBC builds only | 1.8.15 |
-| VTK | At least 9.0, RBC builds only | 9.1.0 |
-| MPWide | Multiscale builds only | 1.1 |
+| Boost headers | `>= 1.77` | `1.77.0` |
+| ParMETIS | `4.x` (with METIS) | `4.0.2` |
+| TinyXML | `2.x` *(not TinyXML2)* | `2.6.2` |
+| CTemplate | Required | `2.4` |
+| zlib | Required | `1.2.6` |
+| Catch2 | `2.x` *(when tests enabled)* | `2.13.9` |
+| HDF5 | `>= 1.8` *(RBC builds only)* | `1.8.15` |
+| VTK | `>= 9.0` *(RBC builds only)* | `9.1.0` |
+| MPWide | *(Multiscale builds only)* | `1.1` |
 
-[INSTALL](../../INSTALL) records dependency pins and previously tested
-platforms. The geometry tool has a separate Python/VTK environment; see its
-[installation guide](geometry-tool.md#install).
+See [INSTALL](../../INSTALL) for pin sources and
+[Geometry tool — Install](geometry-tool.md#install) for the separate Python
+environment.
 
-## Installing HemeLB manually
+## Choose a build layout
 
-Choose a build layout for your installation:
-
-| Source folder | Purpose | Installation |
+| Source directory | When to use | Install behaviour |
 | :--- | :--- | :--- |
-| Repository root | Super build: find or build dependencies, then build the solver | The external build installs into the chosen prefix |
-| `Code/` | Solver only, using existing dependencies | Run `cmake --install` explicitly |
-| `dependencies/` | Prepare dependencies for repeated solver builds | External dependency builds install into the chosen dependency prefix |
+| `.` *(repository root)* | **Super build:** find or compile missing dependencies, then build the solver | Installs automatically during `cmake --build` |
+| `Code/` | **Code-only build:** fast rebuilds against pre-installed dependencies | Run `cmake --install` explicitly |
+| `dependencies/` | **Dependency build:** pre-build shared dependencies once for multiple solver variants | Installs into `HEMELB_DEPENDENCIES_INSTALL_PREFIX` |
 
-### Super build
+### Super build (recommended for manual installs)
 
 ```sh
 git clone --branch fix/hemelb-improvements https://github.com/lepotatoguy/hemelb.git
@@ -51,17 +50,17 @@ cmake --build build -j 4
 export PATH="$HOME/.local/hemelb/bin:$PATH"
 ```
 
-The super build invokes `make` for the solver subproject, so use Unix Makefiles.
-`HEMELB_SUBPROJECT_MAKE_JOBS` controls that inner build; the outer `-j 4` alone
-does not set its parallelism. One configure pass is sufficient.
+- Use `Unix Makefiles` because the super build drives inner subprojects with
+  `make`.
+- Set `HEMELB_SUBPROJECT_MAKE_JOBS` to parallelise the inner solver build (the
+  outer `-j` flag does not propagate into subprojects). One configure pass is
+  enough.
+- Control each dependency individually with `-DDEPS_<NAME>=Auto|System|Build`
+  (for example `-DDEPS_PARMETIS=Build`).
 
-For each dependency, `DEPS_<NAME>` chooses `Auto` (use a system library when
-found, otherwise build it), `System` (fail if missing), or `Build` (build the
-bundled version). For example, add `-DDEPS_PARMETIS=Build`.
+### Code-only build (recommended on HPC clusters)
 
-### Code-only build
-
-After loading your compiler/MPI modules and installing dependencies:
+After loading your compiler/MPI modules and preparing dependencies:
 
 ```sh
 cmake -S Code -B build-code \
@@ -72,69 +71,75 @@ cmake --build build-code -j 4
 cmake --install build-code
 ```
 
-Replace the dependency prefix with yours. If libraries are spread across
-several prefixes, use the hints in [CMake options](CMakeOptions.md#how-dependencies-are-found).
-To build dependencies first, use `cmake -S dependencies -B build-deps` with
-`-DHEMELB_DEPENDENCIES_INSTALL_PREFIX` set to that prefix, then
-`cmake --build build-deps -j 4`.
+If dependencies live in separate prefixes, pass the hints listed in
+[CMake options — How dependencies are found](CMakeOptions.md#how-dependencies-are-found).
+To pre-build dependencies first:
 
-Use a separate build directory for each lattice, boundary configuration, or
-compiler/MPI combination. Model choices are fixed at compilation; see
-[CMake options](CMakeOptions.md). The [ARCHER2 notes](machine-specific-build-notes/archer2.md)
-provide a machine-specific example; use your site's current modules and job
-launcher.
+```sh
+cmake -S dependencies -B build-deps \
+  -DHEMELB_DEPENDENCIES_INSTALL_PREFIX="$HOME/.local/hemelb-deps"
+cmake --build build-deps -j 4
+```
+
+Use a dedicated build folder for each lattice, boundary model, or compiler/MPI
+stack because model choices are compiled in (see [CMake options](CMakeOptions.md)).
+For a cluster example, see [ARCHER2 notes](machine-specific-build-notes/archer2.md).
 
 ## Run
+
+First check XML syntax, units, boundary compatibility, LBM stability (`tau`),
+and (with `--check-geometry`) `.gmy` validity and iolet IDs:
+
+```sh
+hemelb-confcheck input.xml
+hemelb-confcheck --check-geometry input.xml
+```
+
+`hemelb-confcheck` fails if `tau <= 0.5` and warns if `tau < 0.52` or `> 2.0`.
+
+Launch the solver with MPI:
 
 ```sh
 mpirun -n 2 hemelb -in input.xml -out results
 ```
 
-| Solver option | Meaning |
+| Option | Meaning |
 | :--- | :--- |
-| `-in FILE` | Configuration XML, required |
-| `-out FOLDER` | New output directory; defaults to `results` beside the XML |
-| `-debug 0` or `-debug 1` | Disable or enable the built-in debugger; default 0 |
+| `-in FILE` | Configuration XML *(required)* |
+| `-out FOLDER` | New output directory (default: `results` next to the XML) |
+| `-debug 0\|1` | Disable or enable the built-in debugger (default: `0`) |
 
-Before launching, you can optionally check the XML with:
-
-```sh
-hemelb-confcheck input.xml
-```
-
-`hemelb-confcheck` checks XML parsing, units, and compiled boundary choices.
-It does not load geometry or check that referenced input files are available.
-The simulation checks those during setup. Relative input paths are relative
-to the XML; the `-out` argument is relative to the shell's current directory.
-
-The run writes `report.txt` and `report.xml`. Extracted fields and checkpoints
-appear under `Extracted/` when requested in `<properties>`. Pressure is in mmHg
-on this branch. Follow [quick start](getting-started.md) for a configuration
-with output enabled and [checkpoints](checkpoints.md) for restart instructions.
-
-Ranks cannot outnumber blocks containing fluid; the solver reports the limit
-when this happens. On a cluster, launch within a scheduler allocation using
-your site's MPI integration. The executable and launcher must use compatible
-MPI installations. See [troubleshooting](troubleshooting.md) for common errors.
+- Input paths inside the XML resolve relative to the XML file; `-out` resolves
+  relative to the current working directory and must not already exist.
+- Runs write `report.txt`, `report.xml`, and (when `<properties>` is present)
+  `Extracted/`. Pressure is in **mmHg** on this branch.
+- MPI ranks cannot exceed the number of blocks containing fluid (HemeLB prints
+  both counts if exceeded). On clusters, run inside a scheduler allocation
+  using the MPI launcher matching the build.
 
 ## Test
 
-For the super build:
+Run the full CTest suite (`hemelb-tests`, `confcheck-four-cube`, and—when
+Python is available—`checkpoint-restart-mpi`):
 
 ```sh
+# Super build
 ctest --test-dir build/hemelb-prefix/src/hemelb-build --output-on-failure
-```
 
-For a code-only build:
-
-```sh
+# Code-only build
 ctest --test-dir build-code --output-on-failure
 ```
 
-If your CTest does not accept `--test-dir`, change into the indicated build
-folder and run `ctest --output-on-failure` there.
+On older CMake/CTest versions without `--test-dir`, `cd` into the build folder
+and run `ctest --output-on-failure`. On machines with fewer than 4 CPU cores
+running Open MPI, prefix with `MPIRUN_FLAGS=--oversubscribe`.
 
-CTest includes `hemelb-tests` and, when Python is found during configuration,
-`checkpoint-restart-mpi`. The installed `hemelb-tests` command runs only the
-unit-test executable. See the [developer guide](../dev/README.md#how-to-run-the-tests)
-for Python, geometry, regression, and optional RBC tests.
+Note that the installed `hemelb-tests` binary runs only the C++ unit suite.
+See [Developer guide — How to run the tests](../dev/README.md#how-to-run-the-tests)
+for Python, geometry, Poiseuille, and RBC suites.
+
+## Next steps
+
+- Customise lattice, collision kernel, and boundaries in [CMake options](CMakeOptions.md).
+- Resume simulations across rank counts in [Checkpoint workflow](checkpoints.md).
+- Resolve build or runtime errors in [Troubleshooting](troubleshooting.md).

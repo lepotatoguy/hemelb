@@ -3,6 +3,8 @@
 # file AUTHORS. This software is provided under the terms of the
 # license in the file LICENSE.
 
+# cython: language_level=3
+
 cdef class Unpacker:
     cdef char* _buf
     cdef int _pos

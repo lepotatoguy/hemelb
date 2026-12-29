@@ -1,77 +1,83 @@
 # Velocity inlets with a per-site profile (non-cylindrical inlets)
 
-Most users do not need this page. The default build uses pressure inlets and
-outlets, which work for any inlet shape. Velocity inlets with a built-in
-profile (`subtype="parabolic"` or `"womersley"`) assume a circular inlet. For
-an inlet of another shape you can give HemeLB a weight for every inlet site
-yourself, with a *weights file*.
+> [!NOTE]
+> Most simulations do not need this page. The default build uses **pressure**
+> boundaries (which work for any cross-section), and built-in velocity profiles
+> (`parabolic`, `womersley`) assume circular inlets. Use a *weights file* only
+> when you need a velocity inlet on a non-circular cross-section.
 
-## What HemeLB needs
+## 1. Build HemeLB with velocity inlets and weights support
 
-1. **A build with velocity inlets and weights enabled** (see
-   [CMakeOptions.md](CMakeOptions.md)):
+Configure a separate build with `LADDIOLET` and
+`HEMELB_USE_VELOCITY_WEIGHTS_FILE=ON` (see [CMake options](CMakeOptions.md)):
 
-   ```sh
-   cmake ... -DHEMELB_INLET_BOUNDARY=LADDIOLET \
-             -DHEMELB_OUTLET_BOUNDARY=NASHZEROTHORDERPRESSUREIOLET \
-             -DHEMELB_USE_VELOCITY_WEIGHTS_FILE=ON
-   ```
+```sh
+cmake -S . -B build-vel-weights -G "Unix Makefiles" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local/hemelb" \
+  -DHEMELB_EXECUTABLE=hemelb-vel-weights \
+  -DHEMELB_INLET_BOUNDARY=LADDIOLET \
+  -DHEMELB_OUTLET_BOUNDARY=NASHZEROTHORDERPRESSUREIOLET \
+  -DHEMELB_USE_VELOCITY_WEIGHTS_FILE=ON \
+  -DHEMELB_SUBPROJECT_MAKE_JOBS=4
+cmake --build build-vel-weights -j 4
+```
 
-   Optionally add `-DHEMELB_COMPUTE_ARCHITECTURE=ISBFILEVELOCITYINLET`,
-   which gives inlet sites a higher weight when the domain is shared between
-   processes (tuned for Intel Sandy Bridge).
+Optionally add `-DHEMELB_COMPUTE_ARCHITECTURE=ISBFILEVELOCITYINLET` to weight
+inlet sites more heavily during domain decomposition (tuned for Intel Sandy
+Bridge).
 
-2. **An inlet in the XML with `type="velocity" subtype="file"`**:
+## 2. Configure the XML inlet
 
-   ```xml
-   <inlet>
-     <condition type="velocity" subtype="file">
-       <path value="inlet0_velocity.txt" />
-       <radius value="0.002" units="m" />
-     </condition>
-     <normal units="dimensionless" value="(0.0,0.0,1.0)" />
-     <position units="m" value="(0.0,0.0,-0.05)" />
-   </inlet>
-   ```
+Use `type="velocity" subtype="file"` for the inlet (outlets remain
+`type="pressure"`):
 
-   The velocity file has one `time velocity` pair per line (seconds and
-   m/s); HemeLB interpolates between them.
+```xml
+<inlet>
+  <condition type="velocity" subtype="file">
+    <path value="inlet0_velocity.txt" />
+    <radius value="0.002" units="m" />
+  </condition>
+  <normal units="dimensionless" value="(0.0,0.0,1.0)" />
+  <position units="m" value="(0.0,0.0,-0.05)" />
+</inlet>
+```
 
-3. **The weights file**, named after the velocity file with `.weights.txt`
-   added (here `inlet0_velocity.txt.weights.txt`). Each line is
+`inlet0_velocity.txt` contains one `time velocity` pair per line (`s` and
+`m/s`); HemeLB linearly interpolates between entries.
 
-   ```text
-   x y z weight
-   ```
+## 3. Provide the companion weights file
 
-   where `x y z` are the lattice coordinates of an inlet site (whole numbers)
-   and `weight` multiplies the velocity from the velocity file at that site.
-   For each inlet boundary point HemeLB looks up the nearest site, stepping
-   up to three sites along the inlet normal; if none of them is listed, the
-   velocity there is zero. HemeLB stops with "File does not exist" if the
-   weights file is missing. A small example is
-   `Code/tests/resources/velocity_inlet.txt.weights.txt`.
+Place a file named `<velocity_file>.weights.txt` (here
+`inlet0_velocity.txt.weights.txt`) beside the velocity file, with one site per
+line:
 
-The outlets still use pressure conditions, so they need `type="pressure"` in
-the XML.
+```text
+x y z weight
+```
 
-## Making the weights file
+- `x y z` are integer lattice coordinates of an inlet site.
+- `weight` scales the interpolated velocity at that site.
+- For each inlet boundary site, HemeLB searches up to 3 sites along the inlet
+  normal; unlisted sites receive zero velocity. A missing weights file stops
+  the run with `"File does not exist"`.
+- Reference example: `Code/tests/resources/velocity_inlet.txt.weights.txt`.
 
-`geometry-tool/InletProcessing/CreateEmptyWeightsFile.py` lists the inlet
-sites of a geometry and writes them with weight 0, for you to fill in:
+## Generating a weights file
+
+`geometry-tool/InletProcessing/CreateEmptyWeightsFile.py` was written to list
+inlet sites with zero weights from a profile's `.xml`/`.gmy`:
 
 ```sh
 cd geometry-tool/InletProcessing
 python CreateEmptyWeightsFile.py profile.pr2 inlet0_velocity.txt.weights.txt
 ```
 
-It reads the `.xml` and `.gmy` named in the profile, so generate those first.
-This script dates from 2016 and still uses a VTK 5 call (`GetProducerPort`)
-that current VTK versions do not have, so expect to update it before it runs.
-It is not covered by the tests. Any other way of writing a file in the format
-above works just as well.
+> [!WARNING]
+> `CreateEmptyWeightsFile.py` dates from 2016, still calls the removed VTK 5
+> method `GetProducerPort`, and is not covered by CI tests. Expect to update
+> it for VTK 9 or generate the plain-text `x y z weight` file directly with
+> your own script.
 
-## Then
-
-Build HemeLB with the options above, add the `<properties>` you want saved
-(see [XmlConfiguration.md](XmlConfiguration.md)), and run as usual.
+Once your weights file is ready, add `<properties>` as needed (see
+[XML configuration](XmlConfiguration.md)) and run with your custom executable.

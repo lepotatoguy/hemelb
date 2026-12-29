@@ -1,31 +1,36 @@
 # Save and restart a fluid checkpoint
 
-Checkpoints store all fluid distributions at double precision. On this branch
-they use extraction format version 5, with a companion `.off` file. The restart
-may use a different number of MPI ranks, but needs the same fluid geometry and
-lattice. This guide covers fluid checkpoints; it does not describe restoring
-red blood cell or colloid state.
+Checkpoints store every fluid site's full double-precision distributions in
+extraction format version 5 alongside a companion `.off` offset file. You can
+resume a simulation on a **different number of MPI ranks** as long as the
+geometry and lattice match.
+
+> [!NOTE]
+> This guide covers fluid checkpoints. Restoring resolved red blood cell or
+> colloid state is not covered here.
 
 ## Save checkpoints
 
-Add this child to the configuration's `<properties>` section:
+Add a `<checkpoint>` entry inside `<properties>`:
 
 ```xml
 <checkpoint file="checkpoint_%d.xtr" period="100" />
 ```
 
-The file pattern must contain exactly one `%d` and no other `%` characters.
-HemeLB replaces it with the timestep, padded to at least three digits. Output
-is under the run's `Extracted/` directory. For a 200-step run, the checkpoint
-at step 100 is `checkpoint_100.xtr`; the matching offsets are
-`checkpoint_.off`, with `%d` removed. Keep both files.
+- `file` must include exactly one `%d` and no other `%` characters.
+- Timesteps are zero-padded to at least 3 digits (more if `steps` requires it)
+  and written under `<out>/Extracted/`.
+- For a 200-step run, step 100 writes `checkpoint_100.xtr` and a shared offset
+  file `checkpoint_.off` (`%d` removed). **Keep both files.**
 
-The [first-run configuration](../../examples/first-run.xml) already enables this
-output. Complete that [walkthrough](getting-started.md) before the example below.
+The bundled [examples/first-run.xml](../../examples/first-run.xml) already has
+this enabled; complete [Quick start](getting-started.md) before trying the
+restart below.
 
 ## Resume the first-run example
 
-In the same folder as `first-run.xml` and `results/`, create `restart.xml`:
+Inside the folder containing `first-run.xml` and `results/`, create
+`restart.xml` pointing `<initialconditions>` at step 100:
 
 ```sh
 python - <<'PYCODE'
@@ -41,26 +46,25 @@ tree.write("restart.xml", encoding="utf-8", xml_declaration=True)
 PYCODE
 ```
 
-Optionally check `restart.xml` with `hemelb-confcheck restart.xml`, then resume:
+Validate and launch on 4 ranks (the original run used 2 ranks):
 
 ```sh
+hemelb-confcheck --check-geometry restart.xml
 mpirun -n 4 hemelb -in restart.xml -out resumed
 ```
 
-The fresh run used two ranks; this restart uses four. `<steps value="200" />`
-still specifies the final timestep, so the resumed run continues from the
-saved timestep to 200. Set it to a larger final timestep to continue longer.
-Use a new output folder for the resumed run.
+- `<steps value="200" />` sets the **final** timestep, so this resumes from
+  step 100 to step 200. Increase `<steps>` to run further.
+- Always pass a new `-out` directory.
+- Paths in `<checkpoint>` resolve relative to `restart.xml`. Supplying
+  `offsets="results/Extracted/checkpoint_.off"` is required here because the
+  default fallback replaces `.xtr` with `.off` (`checkpoint_100.off`), which
+  does not match the shared offset name.
 
-Checkpoint and offset paths are relative to `restart.xml`. Supplying `offsets`
-is necessary for this filename pattern: the default would replace the loaded
-`.xtr` extension with `.off`, looking for `checkpoint_100.off` instead of the
-shared `checkpoint_.off`.
+## Select a specific saved timestep
 
-## Select a saved timestep
-
-By default the reader uses the last timestep in the selected file. To choose
-a particular stored timestep, add `<time>` beside `<checkpoint>`:
+By default, HemeLB loads the last timestep in the checkpoint file. To pick a
+specific timestep explicitly, add `<time>` beside `<checkpoint>`:
 
 ```xml
 <initialconditions>
@@ -69,23 +73,26 @@ a particular stored timestep, add `<time>` beside `<checkpoint>`:
 </initialconditions>
 ```
 
-The requested timestep must exist in the file. Normal checkpoint output uses
-one timestep per file.
+The requested timestep must exist in the file (otherwise all ranks abort
+cleanly without deadlocking).
 
-## What must match
+## Compatibility requirements
 
-- Voxel size and origin must match the checkpoint header.
-- Fluid site coordinates must match; missing, duplicate, and invalid sites are rejected.
-- The executable must use the same number of lattice distributions per site.
-- The checkpoint and its offsets must come from the same saved output series.
+| Requirement | Verified by loader? |
+| :--- | :--- |
+| Matching `voxel_size` and `origin` | Yes (within `1e-9 × max(|voxel_size|, |origin[i]|)`) |
+| Identical fluid site coordinates (no missing/duplicate/invalid sites) | Yes |
+| Same number of lattice distributions per site | Yes |
+| Version 5 checkpoint, single `distributions` field, `double`, no field offsets | Yes |
+| Matching `.xtr` and `.off` from the same output series | Yes |
+| Identical viscosity, boundary conditions, and collision kernel | **No — preserve original config & binary** |
 
-Keep the original configuration and build options alongside saved output. The
-reader checks geometry and distribution metadata; it does not verify that
-viscosity, boundary conditions, or the collision model are unchanged. Preserve
-those when reproducing a continuation.
+> [!WARNING]
+> Python support for reading extraction version 4 does **not** apply to native
+> checkpoint restarts: the solver requires version 5 checkpoints.
 
-The loader on this branch expects a version 5 checkpoint containing one
-`distributions` field, double precision, and no offsets on that field. Python
-support for extraction version 4 does not imply version 4 checkpoint loading.
-See [developer notes](../dev/checkpoint-restart.md) for the redistribution
-algorithm and tests, or [troubleshooting](troubleshooting.md) for run failures.
+## Next steps
+
+- Read the redistribution algorithm and multi-rank test suite in
+  [Developer guide — Checkpoint restart](../dev/checkpoint-restart.md).
+- Hit a mismatch or missing-file error? Check [Troubleshooting](troubleshooting.md#results-and-restarts).

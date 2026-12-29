@@ -1,14 +1,13 @@
 # Quick start: a cylinder with field output
 
-This walkthrough uses the bundled cylinder geometry and a configuration with
-velocity, pressure, and checkpoint output already enabled. It checks that the
-solver and analysis tools work together.
+Run the bundled cylinder case end-to-end to verify that the solver, geometry
+inputs, and Python export tools work together.
 
-## Prepare the environment
+## 1. Prepare a working folder
 
-Install HemeLB using the [installation guide](install.md). Run the following
-from the repository root; replace the solver prefix if you chose another one.
-The default executable uses pressure inlets and outlets, matching this example.
+Install HemeLB via the [installation guide](install.md), then copy the example
+files out of the repository root (adjust the solver prefix if you customised
+it):
 
 ```sh
 export PATH="$HOME/.local/hemelb/bin:$PATH"
@@ -19,47 +18,62 @@ cp examples/first-run.* "$HOME/hemelb-first-run/"
 cd "$HOME/hemelb-first-run"
 ```
 
-If that folder already contains a `results` directory, use a new run folder or
-a new output name. HemeLB refuses to overwrite an existing output directory.
+Keep `first-run.xml` and `first-run.gmy` in the same folder. The default
+pressure-boundary executable matches [first-run.xml](../../examples/first-run.xml),
+which runs 200 timesteps and writes fields and checkpoints every 100 steps.
 
-The [example configuration](../../examples/first-run.xml) runs a cylinder
-simulation for 200 steps and saves results and checkpoints every 100 steps.
-Keep `first-run.xml` and `first-run.gmy` in the same folder.
+> [!TIP]
+> Check the XML, LBM stability (`tau`), and `.gmy` file before running:
+> ```sh
+> hemelb-confcheck --check-geometry first-run.xml
+> ```
 
-## Run
-
-Start the simulation:
+## 2. Run the simulation
 
 ```sh
 mpirun -n 2 hemelb -in first-run.xml -out results
 ```
 
-A successful run writes these files:
+> [!NOTE]
+> HemeLB refuses to overwrite an existing `-out` folder. Pick a new output name
+> or remove `results/` before re-running.
+
+A successful run writes:
 
 | File | Purpose |
 | :--- | :--- |
-| `results/report.txt`, `results/report.xml` | Run configuration and timings |
-| `results/Extracted/whole.xtr` | Velocity and pressure samples |
-| `results/Extracted/whole.off` | Companion offsets for the field output |
-| `results/Extracted/checkpoint_100.xtr` | Fluid distributions at timestep 100 |
-| `results/Extracted/checkpoint_200.xtr` | Fluid distributions at timestep 200 |
-| `results/Extracted/checkpoint_.off` | Offsets shared by the checkpoint series |
+| `results/report.txt`, `results/report.xml` | Run summary, configuration, and timings |
+| `results/Extracted/whole.xtr` | Velocity (`m/s`) and pressure (`mmHg`) samples |
+| `results/Extracted/whole.off` | Companion byte offsets for `whole.xtr` |
+| `results/Extracted/checkpoint_100.xtr` | Double-precision fluid distributions at step 100 |
+| `results/Extracted/checkpoint_200.xtr` | Double-precision fluid distributions at step 200 |
+| `results/Extracted/checkpoint_.off` | Shared offset file for the checkpoint series |
 
-## Read the output
+## 3. Export and inspect results
+
+### CSV export
 
 ```sh
 hlb-dump-extracted-properties results/Extracted/whole.xtr whole.csv
 ```
 
-`whole.csv` contains velocity in m/s and pressure in mmHg. Results for each
-saved timestep appear in a separate block; keep the comment headers to
-identify each timestep.
+Default output separates timesteps with `#` comment headers (keep those headers
+to distinguish timesteps). Add `--tidy` for a standard CSV table with a leading
+`timestep` column ready for pandas or spreadsheets.
 
-For ParaView, export a collection with the installed command:
+### ParaView export
 
 ```sh
 hlb-extracted-to-vtk results/Extracted/whole.xtr whole --step-length 0.0001
 ```
 
-Open `whole.pvd` in the **ParaView 5.13.3 GUI (tested)**. See the
-[ParaView guide](python-tools.md#export-for-paraview) for field selection.
+Open `whole.pvd` in **ParaView 5.13.3 GUI (tested)**, click **Apply**, and
+select `pressure` or `velocity` (**Magnitude**) under cell data. For large
+multi-timestep runs, `--format binary` or `--format xdmf` reduces file size;
+see [Export for ParaView](python-tools.md#export-for-paraview).
+
+## Next steps
+
+- [Save and resume from a checkpoint](checkpoints.md) using the checkpoint files you just created.
+- [Prepare your own STL geometry](geometry-tool.md) with `hlb-gmy-gui` or `hlb-gmy-cli`.
+- [Configure outputs and boundary conditions](XmlConfiguration.md) in `first-run.xml`.

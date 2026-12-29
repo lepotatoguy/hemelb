@@ -98,20 +98,46 @@ class XmlWriter(object):
             else:
                 continue
 
-            # At the moment the GUI only allows specification of cosine pressure
-            # iolets. Add code here if other types (pressure file, velocity
-            # poiseuille/womersley/file) become supported.
-            condition = SubElement(
-                iolet, "condition", type="pressure", subtype="cosine"
-            )
-            QuantityElement(condition, "mean", io.Pressure.x, "mmHg")
-            QuantityElement(condition, "amplitude", io.Pressure.y, "mmHg")
-            QuantityElement(condition, "phase", io.Pressure.z, "rad")
+            cond_type = getattr(io, "ConditionType", "pressure_cosine")
             period = float(self.profile.PulsePeriodSeconds)
             # Write whole numbers as before (value="1"), not as "1.0".
-            QuantityElement(
-                condition, "period", int(period) if period.is_integer() else period, "s"
-            )
+            period_value = int(period) if period.is_integer() else period
+            radius_m = io.Radius * self.profile.StlFileUnit.SizeInMetres
+
+            if cond_type == "pressure_cosine":
+                condition = SubElement(
+                    iolet, "condition", type="pressure", subtype="cosine"
+                )
+                QuantityElement(condition, "mean", io.Pressure.x, "mmHg")
+                QuantityElement(condition, "amplitude", io.Pressure.y, "mmHg")
+                QuantityElement(condition, "phase", io.Pressure.z, "rad")
+                QuantityElement(condition, "period", period_value, "s")
+            elif cond_type == "velocity_parabolic":
+                condition = SubElement(
+                    iolet, "condition", type="velocity", subtype="parabolic"
+                )
+                QuantityElement(condition, "radius", radius_m, "m")
+                QuantityElement(condition, "maximum", io.MaxSpeed, "m/s")
+            elif cond_type == "velocity_womersley":
+                condition = SubElement(
+                    iolet, "condition", type="velocity", subtype="womersley"
+                )
+                QuantityElement(condition, "radius", radius_m, "m")
+                QuantityElement(
+                    condition,
+                    "pressure_gradient_amplitude",
+                    io.PressureGradientAmplitude,
+                    "mmHg/m",
+                )
+                QuantityElement(condition, "period", period_value, "s")
+                QuantityElement(
+                    condition,
+                    "womersley_number",
+                    io.WomersleyNumber,
+                    "dimensionless",
+                )
+            else:
+                raise ValueError("Unsupported iolet condition type: %r" % cond_type)
 
             QuantityElement(iolet, "normal", io.Normal, "dimensionless")
 

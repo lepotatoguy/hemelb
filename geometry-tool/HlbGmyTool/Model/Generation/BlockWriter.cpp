@@ -3,6 +3,7 @@
 // file AUTHORS. This software is provided under the terms of the
 // license in the file LICENSE.
 
+#include <cstddef>
 #include <cstdio>
 
 #include <zlib.h>
@@ -75,19 +76,28 @@ void BlockWriter::Finish() {
     stream.next_out = reinterpret_cast<unsigned char*>(compressedBuffer);
     stream.avail_out = this->bufferPool->GetSize();
 
-    // Deflate. This should be it, if not their was an error.
+    // Deflate. This should be it, if not there was an error.
     ret = deflate(&stream, Z_FINISH);
-    if (ret != Z_STREAM_END)
-      throw GenerationErrorMessage("Error compressing buffer");
+    const std::size_t compressedBytes = static_cast<std::size_t>(
+        reinterpret_cast<char*>(stream.next_out) - compressedBuffer);
+    const int endRet = deflateEnd(&stream);
+    if (ret != Z_STREAM_END || endRet != Z_OK) {
+      this->bufferPool->Free(compressedBuffer);
+      throw GenerationErrorMessage(ret != Z_STREAM_END
+                                       ? "Error compressing buffer"
+                                       : "Cannot free zlib structures");
+    }
 
-    // How much space did we actually use?
-    this->CompressedBlockLength =
-        reinterpret_cast<char*>(stream.next_out) - compressedBuffer;
+    // Match GeometryReader's 64 MiB compressed-block read buffer limit.
+    constexpr std::size_t MAX_COMPRESSED_BLOCK_BYTES =
+        64U * (std::size_t(1) << 20);
+    if (compressedBytes > MAX_COMPRESSED_BLOCK_BYTES) {
+      this->bufferPool->Free(compressedBuffer);
+      throw GenerationErrorMessage(
+          "Compressed geometry block exceeds the 64 MiB solver read limit");
+    }
 
-    // Tell zlib to clean up.
-    ret = deflateEnd(&stream);
-    if (ret != Z_OK)
-      throw GenerationErrorMessage("Cannot free zlib structures");
+    this->CompressedBlockLength = static_cast<unsigned int>(compressedBytes);
 
     std::swap(this->buffer, compressedBuffer);
     this->bufferPool->Free(compressedBuffer);
@@ -107,7 +117,7 @@ void BlockWriter::Write(GeometryWriter& gw) {
       throw GenerationErrorMessage("Cannot write NULL buffer");
 
     if (std::fwrite(this->buffer, 1, this->CompressedBlockLength,
-                    gw.bodyFile) != this->CompressedBlockLength)
+                    gw.bodyFile.get()) != this->CompressedBlockLength)
       throw GenerationErrorMessage("Failed to write compressed geometry block");
   }
   *(gw.headerEncoder) << this->nFluidSites << this->CompressedBlockLength

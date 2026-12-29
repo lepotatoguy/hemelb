@@ -30,6 +30,13 @@ this file records what changed and how it was checked at the time.
   guides around a runnable cylinder example. Added fluid checkpoint and
   troubleshooting guides, clarified version 5/mmHg conventions and CI path
   filters, and corrected the branch selected by `INSTALL`.
+- Overhauled all user and developer documentation (`README.md`, `INSTALL`,
+  `examples/README.md`, and `doc/`) for readability and consistency: fixed
+  hardcoded/broken/Trac-era links and duplicated text, converted binary file
+  format specs to field-layout tables, added GitHub-style callouts and
+  language-tagged code fences, and synced every guide with `hemelb-confcheck`,
+  velocity presets, pure-VTK capping, XDMF/binary/tidy exports, installer
+  options, and current CI coverage.
 - Local `research/` files are ignored and excluded from distributed documentation.
 - Verified the new example with a two-rank run and four-rank restart, matching
   final distributions exactly. CSV and ASCII VTU exports were exercised; VTU
@@ -40,6 +47,30 @@ this file records what changed and how it was checked at the time.
 
 ### Added
 
+- `hemelb-confcheck` now prints LBM pre-flight parameters (`voxel_size`,
+  `step_length`, `steps`, viscosity, density, `tau`, iolet counts), flags
+  unstable or marginal relaxation times (`tau <= 0.5` error, `tau < 0.52` or
+  `> 2.0` warning), and supports `--check-geometry` to validate the `.gmy`
+  file and inlet/outlet IDs before launching a run.
+- Geometry tool boundary presets and timing controls: `Inlet`/`Outlet` models,
+  `XmlWriter`, `hlb-gmy-cli` (`--inlet-condition`, `--inlet-max-speed`,
+  `--inlet-pgrad-amp`, `--inlet-womersley`), and `hlb-gmy-gui` now support
+  cosine pressure, parabolic velocity, and Womersley velocity conditions, plus
+  a GUI Timing panel (`TimeStepSeconds`, `DurationSeconds`,
+  `PulsePeriodSeconds`).
+- Pure-VTK boundary-loop capping fallback in `OutputGeneration.py` when VMTK
+  is not installed, making VMTK optional in `geometry-tool/setup.py` and
+  lifting the `<3.12` Python ceiling.
+- `hlb-extracted-to-vtk` adds vectorized voxel-grid generation, native VTK 9
+  `vtkCellArray.SetData` + explicit `vtkUnsignedCharArray` cell types (fixing
+  a VTK 9.6 ASCII writer segfault), `--format {ascii,binary,appended,xdmf}`
+  (with static-mesh XDMF sharing one binary mesh across timesteps),
+  `--overwrite`, `--zero-pad`, `--timesteps`, and automatic cleanup of partial
+  frames on error.
+- `hlb-dump-extracted-properties` chunks row formatting for flat memory usage
+  and adds `--timesteps` and `--tidy` CSV output; `hlb-gmy-to-stl` is packaged
+  as an installed console script (shared with `Scripts/gmy-to-stl.py`) with
+  `--overwrite`.
 - `hlb-extracted-to-vtk` exports extraction files directly to ASCII VTU frames
   and a ParaView PVD collection ([guide](doc/user/python-tools.md#export-for-paraview)).
   It uses physical coordinates and cell fields without requiring GMY/XML,
@@ -188,22 +219,53 @@ this file records what changed and how it was checked at the time.
   values sit directly under `<condition>` (there is no
   `<womersley_velocity>` element).
 
+- MPI checkpoint restart hardening (`Code/extraction/LocalDistributionInput.{h,cc}`):
+  rank-0 metadata validation now broadcasts error strings via `RunOnIORank`
+  instead of deadlocking peer ranks inside `MPI_Bcast`, checks checkpoint and
+  offset file existence before `MpiFile::Open`, fixes `%llu` formatting for
+  `uint64_t`, scales origin comparison tolerances by
+  `max(|voxelSize|, |origin[i]|)`, reads collectively via `ReadAtAll`, hoists
+  round buffers for HPC batch sizes, and guards empty MPI collectives against
+  null pointers.
+- Geometry and configuration hardening: `SimBuilder` checks `.gmy` regular-file
+  existence on the I/O rank and broadcasts the result, guards negative/`INT_MAX`
+  iolet IDs, and warns when configured XML iolets have zero geometry sites;
+  `GeometryReader` caches `fileSize` across header reads and rejects non-finite
+  wall/iolet distances and wall normals.
+- Geometry tool C++/Python/GUI hardening: `GeometryWriter` uses RAII
+  (`std::unique_ptr`, deleted copy/move), atomic `.tmp` write + rename on
+  `Close()`, `zlib` cleanup on error, and a 64 MiB compressed-block cap;
+  `Profile.Save` handles bare filenames, rejects empty STLs, shares legacy
+  field migration (`MigrateLegacyProfileFields`), stages GUI profile loads
+  atomically, and validates timing/iolet/zero-normal fields in CLI & GUI.
+- Installer (`Scripts/install_hemelb.sh`): avoids mutating locked macOS conda
+  packages (`python.app`), exports resolved Xcode CLT `CC`/`CXX`/`SDKROOT` +
+  `-arch x86_64` for Apple Silicon Rosetta builds, resolves versioned Miniforge
+  installers with `.sha256` verification, skips upgrading already-installed
+  Homebrew tools, installs precompiled `conda-forge` Open MPI into
+  `$PREFIX/openmpi` on Intel macOS (`x86_64`) where Homebrew no longer ships
+  bottles, guards empty `CMAKE_EXTRA_ARGS` expansion under macOS Bash 3.2, and
+  adds `--force-env`, `--cmake-arg`, and automatic `ctest` execution.
 - Python tools work on Python 3.12 and 3.13. The standard library's
   `xdrlib` (removed in 3.13) is replaced by `hlb.utils.pyxdr`, which is
   tested against `xdrlib` for identical results, positions and errors. The
   Cython extensions now build with Cython 3 as well as 0.29
-  (`language_level=2` is set explicitly, as 0.29 used by default). On Python
-  3.11 (Cython 0.29 and 3.3) and 3.13 (Cython 3.3), the extraction dump,
-  offset and geometry parsers, site counts and self-consistency check gave
-  byte-identical output to the previous version.
+  (`language_level=3` is set explicitly, with relative `from . cimport cxdr`).
+  On Python 3.11 (Cython 0.29 and 3.3) and 3.13 (Cython 3.3), the extraction
+  dump, offset and geometry parsers, site counts and self-consistency check
+  gave byte-identical output to the previous version.
 
 ### Tests
 
 - `Code/tests/pythontests/poiseuilleflowtest.py` is Python 3. It generates
-  its inputs with `hlb-gmy-cli` and checks the velocity across a pipe against
-  the analytical Poiseuille profile; it runs in the install script CI job.
-- The checkpoint restart script also checks that mismatched geometries are
-  rejected, and runs under `ctest` and in the main CI workflow.
+  its inputs with `hlb-gmy-cli` using stable LBM parameters (`0.5 mmHg`,
+  `dt=2e-4 s`, 2,500 steps, `tau ≈ 0.586`), verifies solver exit code and saved
+  timesteps (fixing a previous silent false-pass), and checks both analytical
+  parabolic velocity and wall shear stress; it runs in the install script CI
+  job.
+- The checkpoint restart script exercises 1- and 2-rank rejection checks
+  (mismatched voxel size/origin, missing checkpoint, missing target timestep)
+  with deadlock timeouts, alongside `confcheck-four-cube` in `ctest` and CI.
 - New unit tests: iolet id checks, the too-many-processes message, the
   pulse period and phase label, the DEBUG button, the CLI and GUI help, the
   dump tool arguments, and the 'only just reaches' warning.
@@ -217,15 +279,20 @@ this file records what changed and how it was checked at the time.
 ### Build
 
 - Builds with AppleClang (`SimBuilder.h` template call), GCC 13
-  (`<cstdint>` in `io/formats/geometry.h`) and CMake 4 (TinyXML and ParMETIS
-  CMake minimums).
+  (`<cstdint>` in `io/formats/geometry.h`), and CMake 4 (`CMP0135`/`CMP0167`,
+  TinyXML and ParMETIS CMake minimums, and a header-only `Boost::headers`
+  fallback in `dependencies/Boost/find.cmake` for Boost 1.77 without
+  `BoostConfig.cmake`).
 - The super build finds dependencies it builds itself in one CMake pass.
 - `geometry-tool/conda-environment.yml` uses Python 3.11 and lists the build
-  requirements.
-- The geometry tool declares `python_requires=">=3.8,<3.12"`, matching the
-  VMTK 1.5 builds.
-- CI: the hemelb-tests branch lookup works (it always fell back to `main`)
-  and no longer expands pull request branch names inside a shell script.
+  requirements; `geometry-tool/setup.py` declares `python_requires=">=3.8"`
+  with optional VMTK and removes deprecated `tests_require` in
+  `python-tools/setup.py`.
+- CI: adds `feat/**` branch triggers, PR `paths` filters, `concurrency` groups,
+  a Clang ASan/UBSan fluid unit-test job in `main-app.yml`, and quick-start
+  example + headless Linux `Xvfb` GUI tests in `install-script.yml` (using
+  `macos-latest` on push/PR and gating legacy `macos-15-intel` to
+  `schedule`/`workflow_dispatch`). Also fixes `hemelb-tests` branch lookup.
 
 ### Verification record
 

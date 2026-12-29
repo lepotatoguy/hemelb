@@ -29,6 +29,7 @@ from ..Bindings.Translators import (
 )
 from ..Bindings.Bindings import WxActionBinding
 
+from ..Model.Iolets import CONDITION_TYPES
 from ..Model.Profile import Profile
 
 
@@ -47,6 +48,10 @@ class ToolPanel(ScrolledPanel):
         )
         self.voxelPanel = VoxelPanel(controller, self)
         controller.BindValue("HaveValidStlFile", WxWidgetEnabledMapper(self.voxelPanel))
+        self.timingPanel = TimingPanel(controller, self)
+        controller.BindValue(
+            "HaveValidStlFile", WxWidgetEnabledMapper(self.timingPanel)
+        )
         self.seedPanel = SeedPanel(controller, self)
         controller.BindValue("HaveValidStlFile", WxWidgetEnabledMapper(self.seedPanel))
         self.outputPanel = OutputPanel(controller, self)
@@ -59,6 +64,7 @@ class ToolPanel(ScrolledPanel):
             (self.inputPanel, 0, wx.EXPAND),
             (self.ioletsPanel, 1, wx.EXPAND),
             (self.voxelPanel, 0, wx.EXPAND),
+            (self.timingPanel, 0, wx.EXPAND),
             (self.seedPanel, 0, wx.EXPAND),
             (self.outputPanel, 0, wx.EXPAND),
         )
@@ -212,7 +218,7 @@ class LabelUnitTranslator(Translator):
     def TranslateStage(self, val):
         return self.template % val.Abbrv
 
-    def UntranslateState(self, val):
+    def UntranslateStage(self, val):
         return self.template % val.Abbrv
 
     pass
@@ -292,6 +298,31 @@ class IoletsDetailPanel(wx.Panel):
             VectorCtrlMapper(self.normalVector, "Value", wx.EVT_TEXT),
         )
 
+        conditionLabel = wx.StaticText(self, label="Boundary condition")
+        self.conditionChoice = wx.Choice(
+            self,
+            choices=["Cosine pressure", "Parabolic velocity", "Womersley velocity"],
+        )
+        conditionTranslator = QuickTranslator(
+            lambda value: CONDITION_TYPES.index(value)
+            if value in CONDITION_TYPES
+            else 0,
+            lambda idx: CONDITION_TYPES[idx]
+            if 0 <= idx < len(CONDITION_TYPES)
+            else CONDITION_TYPES[0],
+            forward_errors=(ValueError, TypeError),
+            backward_errors=(ValueError, TypeError, IndexError),
+        )
+        controller.BindValue(
+            "Iolets.Selection.ConditionType",
+            WxWidgetMapper(
+                self.conditionChoice,
+                "Selection",
+                wx.EVT_CHOICE,
+                translator=conditionTranslator,
+            ),
+        )
+
         pressureLabel = wx.StaticText(self, label="Pressure / mmHg; phase / rad")
         self.pressureVector = VectorCtrl(self)
         for field, hint in zip(
@@ -302,6 +333,49 @@ class IoletsDetailPanel(wx.Panel):
         controller.BindValue(
             "Iolets.Selection.Pressure",
             VectorCtrlMapper(self.pressureVector, "Value", wx.EVT_TEXT),
+        )
+
+        maxSpeedLabel = wx.StaticText(self, label="Max speed / m/s")
+        self.maxSpeedField = wx.TextCtrl(self)
+        self.maxSpeedField.SetToolTip("Peak speed for parabolic velocity condition")
+        controller.BindValue(
+            "Iolets.Selection.MaxSpeed",
+            WxWidgetMapper(
+                self.maxSpeedField,
+                "Value",
+                wx.EVT_TEXT,
+                translator=NoneToValueTranslator(0.1, inner=FloatTranslator()),
+            ),
+        )
+
+        pgradLabel = wx.StaticText(self, label="dP/dx / mmHg/m")
+        self.pgradField = wx.TextCtrl(self)
+        self.pgradField.SetToolTip(
+            "Pressure gradient amplitude for Womersley velocity condition"
+        )
+        controller.BindValue(
+            "Iolets.Selection.PressureGradientAmplitude",
+            WxWidgetMapper(
+                self.pgradField,
+                "Value",
+                wx.EVT_TEXT,
+                translator=NoneToValueTranslator(0.0, inner=FloatTranslator()),
+            ),
+        )
+
+        womersleyLabel = wx.StaticText(self, label="Womersley alpha")
+        self.womersleyField = wx.TextCtrl(self)
+        self.womersleyField.SetToolTip(
+            "Dimensionless Womersley number for Womersley velocity condition"
+        )
+        controller.BindValue(
+            "Iolets.Selection.WomersleyNumber",
+            WxWidgetMapper(
+                self.womersleyField,
+                "Value",
+                wx.EVT_TEXT,
+                translator=NoneToValueTranslator(1.0, inner=FloatTranslator()),
+            ),
         )
 
         self.pressureExpressionLabel = wx.StaticText(self, label="p =")
@@ -320,10 +394,32 @@ class IoletsDetailPanel(wx.Panel):
             (V(self.radiusLabel, (self.radiusField, 1, wx.EXPAND)), 0, wx.EXPAND),
             (V(self.centreLabel, (self.centreVector, 1, wx.EXPAND)), 0, wx.EXPAND),
             (V(normalLabel, (self.normalVector, 1, wx.EXPAND)), 0, wx.EXPAND),
+            (V(conditionLabel, (self.conditionChoice, 0, wx.EXPAND)), 0, wx.EXPAND),
             (
                 V(
                     pressureLabel,
                     (self.pressureVector, 1, wx.EXPAND),
+                    (
+                        H(
+                            (
+                                V(maxSpeedLabel, (self.maxSpeedField, 0, wx.EXPAND)),
+                                1,
+                                wx.EXPAND,
+                            ),
+                            (
+                                V(pgradLabel, (self.pgradField, 0, wx.EXPAND)),
+                                1,
+                                wx.EXPAND,
+                            ),
+                            (
+                                V(womersleyLabel, (self.womersleyField, 0, wx.EXPAND)),
+                                1,
+                                wx.EXPAND,
+                            ),
+                        ),
+                        0,
+                        wx.EXPAND,
+                    ),
                     self.pressureExpressionLabel,
                 ),
                 0,
@@ -449,6 +545,53 @@ class VoxelPanel(wx.Panel):
         #                 self.xmlChooseButton
         #                 ), 0, wx.EXPAND)
         #            )
+        self.SetSizer(layout.create())
+        return
+
+    pass
+
+
+class TimingPanel(wx.Panel):
+    def __init__(self, controller, *args, **kwargs):
+        """Setup simulation timing and pulse period controls."""
+        wx.Panel.__init__(self, *args, **kwargs)
+        self.controller = controller
+
+        timeStepLabel = wx.StaticText(self, label="Time step / s")
+        self.timeStepField = wx.TextCtrl(self)
+        controller.BindValue(
+            "TimeStepSeconds",
+            WxWidgetMapper(
+                self.timeStepField, "Value", wx.EVT_TEXT, translator=FloatTranslator()
+            ),
+        )
+
+        durationLabel = wx.StaticText(self, label="Duration / s")
+        self.durationField = wx.TextCtrl(self)
+        controller.BindValue(
+            "DurationSeconds",
+            WxWidgetMapper(
+                self.durationField, "Value", wx.EVT_TEXT, translator=FloatTranslator()
+            ),
+        )
+
+        pulsePeriodLabel = wx.StaticText(self, label="Pulse period / s")
+        self.pulsePeriodField = wx.TextCtrl(self)
+        controller.BindValue(
+            "PulsePeriodSeconds",
+            WxWidgetMapper(
+                self.pulsePeriodField,
+                "Value",
+                wx.EVT_TEXT,
+                translator=FloatTranslator(),
+            ),
+        )
+
+        layout = H(
+            (V(timeStepLabel, (self.timeStepField, 0, wx.EXPAND)), 1, wx.EXPAND),
+            (V(durationLabel, (self.durationField, 0, wx.EXPAND)), 1, wx.EXPAND),
+            (V(pulsePeriodLabel, (self.pulsePeriodField, 0, wx.EXPAND)), 1, wx.EXPAND),
+        )
         self.SetSizer(layout.create())
         return
 

@@ -4,18 +4,32 @@ on:
     branches:
       - main
       - 'fix/**'
+      - 'feat/**'
       - 'feature/**'
     paths:
       - '.github/workflows/install-script.yml'
       - 'Scripts/install_hemelb.sh'
+      - 'Scripts/gmy-to-stl.py'
       - 'CMake/**'
       - 'CMakeLists.txt'
       - 'Code/**'
       - 'dependencies/**'
+      - 'examples/**'
       - 'geometry-tool/**'
       - 'python-tools/**'
 
   pull_request:
+    paths:
+      - '.github/workflows/install-script.yml'
+      - 'Scripts/install_hemelb.sh'
+      - 'Scripts/gmy-to-stl.py'
+      - 'CMake/**'
+      - 'CMakeLists.txt'
+      - 'Code/**'
+      - 'dependencies/**'
+      - 'examples/**'
+      - 'geometry-tool/**'
+      - 'python-tools/**'
 
   schedule:
     # Run every Monday 0700 UTC
@@ -23,6 +37,10 @@ on:
 
   workflow_dispatch:
     # Run on demand
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   install:
@@ -33,9 +51,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-14 runs on Apple Silicon with AppleClang (osx-64 geometry tool
-        # environment under Rosetta 2); macos-15-intel is Intel (native osx-64).
-        os: [ubuntu-24.04, macos-14, macos-15-intel]
+        # Run Ubuntu and Apple Silicon (which also tests the osx-64 geometry
+        # tool under Rosetta 2) on every push/PR; include legacy macos-15-intel
+        # on weekly schedule / manual dispatch since its hosted runner pool
+        # frequently exhausts acquisition timeouts.
+        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-24.04", "macos-latest", "macos-15-intel"]' || '["ubuntu-24.04", "macos-latest"]') }}
 
     steps:
       - uses: actions/checkout@v5
@@ -45,7 +65,11 @@ jobs:
         run: sudo softwareupdate --install-rosetta --agree-to-license || true
 
       - name: Run the install script
-        run: Scripts/install_hemelb.sh --jobs 3 --prefix "$RUNNER_TEMP/hemelb"
+        env:
+          MPIRUN_FLAGS: --oversubscribe
+        run: |
+          Scripts/install_hemelb.sh --jobs 3 --prefix "$RUNNER_TEMP/hemelb"
+          echo "$RUNNER_TEMP/hemelb/bin" >> "$GITHUB_PATH"
 
       - name: Run a short simulation
         run: |
@@ -65,6 +89,36 @@ jobs:
           cd "$RUNNER_TEMP"
           python -c "import HlbGmyTool.Model.Generation, hlb.utils.xdr, vmtk"
           hlb-gmy-cli --help
+
+      - name: Bundled quick-start example and export tools
+        run: |
+          if command -v conda >/dev/null; then base="$(conda info --base)"; else base="$HOME/miniforge3"; fi
+          source "$base/etc/profile.d/conda.sh"
+          conda activate gmy-tool
+          mkdir -p "$RUNNER_TEMP/first-run"
+          cp "$GITHUB_WORKSPACE"/examples/first-run.* "$RUNNER_TEMP/first-run/"
+          cd "$RUNNER_TEMP/first-run"
+          mpirun --oversubscribe -n 2 "$RUNNER_TEMP/hemelb/bin/hemelb" -in first-run.xml -out results
+          hlb-dump-extracted-properties results/Extracted/whole.xtr whole.csv
+          hlb-extracted-to-vtk results/Extracted/whole.xtr whole --step-length 0.0001
+          hlb-gmy-to-stl first-run.xml surface.stl
+          test -s whole.csv && test -s whole.pvd && test -s surface.stl
+
+      - name: Geometry GUI tests (Linux headless Xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb
+          if command -v conda >/dev/null; then base="$(conda info --base)"; else base="$HOME/miniforge3"; fi
+          source "$base/etc/profile.d/conda.sh"
+          conda activate gmy-tool
+          Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp &
+          xvfb_pid=$!
+          trap 'kill "$xvfb_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            [[ -S /tmp/.X11-unix/X99 ]] && break
+            sleep 0.1
+          done
+          DISPLAY=:99 GDK_BACKEND=x11 pytest "$GITHUB_WORKSPACE/geometry-tool/tests/View/test_MainWindow.py"
 
       - name: Poiseuille flow regression test (geometry tool + HemeLB + analysis)
         env:

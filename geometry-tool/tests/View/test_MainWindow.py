@@ -120,3 +120,65 @@ def test_opening_another_profile_detaches_the_old_selection(app, monkeypatch, ca
         app.controller.Iolets.SelectedIndex = None
         assert panel.ioletsListCtrl.GetSelectedItemCount() == 0
     assert "Traceback" not in capfd.readouterr().err
+
+
+def test_timing_panel_controls_bind_to_profile(app):
+    tools = app.view.toolPanel
+    app.profile.TimeStepSeconds = 2e-5
+    app.profile.DurationSeconds = 1.5
+    app.profile.PulsePeriodSeconds = 0.85
+    app.Yield()
+
+    assert float(tools.timingPanel.timeStepField.GetValue()) == pytest.approx(2e-5)
+    assert float(tools.timingPanel.durationField.GetValue()) == pytest.approx(1.5)
+    assert float(tools.timingPanel.pulsePeriodField.GetValue()) == pytest.approx(0.85)
+
+
+def test_failed_profile_load_preserves_existing_gui_profile(app, tmp_path, monkeypatch):
+    import HlbGmyTool.Controller.ProfileController as pc
+
+    bad = tmp_path / "broken.pr2"
+    bad.write_text("not_a_mapping_list:\n  - 1\nStlFile: [invalid]\n")
+
+    class FileDialog:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def ShowModal(self):
+            return wx.ID_OK
+
+        def GetPath(self):
+            return str(bad)
+
+        def Destroy(self):
+            pass
+
+    before_stl = app.profile.StlFile
+    before_names = [io.Name for io in app.profile.Iolets]
+    errors = []
+    monkeypatch.setattr(pc.wx, "FileDialog", FileDialog)
+    monkeypatch.setattr(pc, "ShowMessage", lambda text, icon: errors.append(text))
+
+    app.controller.LoadFromFile()
+
+    assert errors
+    assert app.profile.StlFile == before_stl
+    assert [io.Name for io in app.profile.Iolets] == before_names
+
+
+def test_iolet_boundary_condition_controls_bind_to_selection(app):
+    assert len(app.profile.Iolets) > 0
+    app.controller.Iolets.SelectedIndex = 0
+    detail = app.view.toolPanel.ioletsPanel.detail
+    iolet = app.profile.Iolets[0]
+
+    iolet.ConditionType = "velocity_parabolic"
+    iolet.MaxSpeed = 0.42
+    app.Yield()
+    assert detail.conditionChoice.GetSelection() == 1
+    assert float(detail.maxSpeedField.GetValue()) == pytest.approx(0.42)
+    assert "parabolic" in detail.pressureExpressionLabel.GetLabel()
+
+    iolet.ConditionType = "pressure_cosine"
+    app.controller.Iolets.SelectedIndex = None
+    app.Yield()

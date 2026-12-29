@@ -4,7 +4,10 @@
 # license in the file LICENSE.
 
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
+import math
 import os
+
+from ..Model.Iolets import CONDITION_TYPES
 
 # Index of each unit in Profile._UnitChoices (the profile's StlFileUnitId)
 STL_UNIT_IDS = {"m": 0, "mm": 1, "um": 2}
@@ -137,20 +140,121 @@ outputs.add_argument(
     metavar="PATH",
 )
 
+boundaries = parser.add_argument_group("inlet boundary preset (optional)")
+boundaries.add_argument(
+    "--inlet-condition",
+    default=None,
+    choices=CONDITION_TYPES,
+    dest="inlet_condition",
+    help="Override every inlet's XML boundary condition type (default: keep profile).",
+)
+boundaries.add_argument(
+    "--inlet-max-speed",
+    default=None,
+    type=float,
+    dest="inlet_max_speed",
+    help="Peak speed in m/s for velocity_parabolic inlets.",
+    metavar="M_PER_S",
+)
+boundaries.add_argument(
+    "--inlet-pgrad-amp",
+    default=None,
+    type=float,
+    dest="inlet_pgrad_amp",
+    help="Pressure gradient amplitude in mmHg/m for velocity_womersley inlets.",
+    metavar="MMHG_PER_M",
+)
+boundaries.add_argument(
+    "--inlet-womersley",
+    default=None,
+    type=float,
+    dest="inlet_womersley",
+    help="Dimensionless Womersley number for velocity_womersley inlets.",
+    metavar="ALPHA",
+)
+
+
+def _is_finite_positive(value):
+    return isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+
+
+def _vec_finite(vec):
+    return all(
+        isinstance(c, (int, float)) and math.isfinite(c) for c in (vec.x, vec.y, vec.z)
+    )
+
 
 def check_profile(p):
     """Return a list of problems that would stop generation.
 
     Without these checks a missing STL crashes the C++ generator and a zero
-    voxel size ends in a ZeroDivisionError.
+    voxel size or time step ends in a ZeroDivisionError.
     """
     problems = []
     if not p.HaveValidStlFile:
         problems.append("STL file %r does not exist or is not a .stl file" % p.StlFile)
-    if not p.VoxelSize > 0:
-        problems.append("voxel size must be positive, got %r" % p.VoxelSize)
+    if not _is_finite_positive(p.VoxelSize):
+        problems.append("voxel size must be finite and positive, got %r" % p.VoxelSize)
+    if not _is_finite_positive(p.TimeStepSeconds):
+        problems.append(
+            "time step must be finite and positive, got %r" % p.TimeStepSeconds
+        )
+    if not _is_finite_positive(p.DurationSeconds):
+        problems.append(
+            "duration must be finite and positive, got %r" % p.DurationSeconds
+        )
+    elif _is_finite_positive(p.TimeStepSeconds):
+        if round(p.DurationSeconds / p.TimeStepSeconds) < 1:
+            problems.append(
+                "duration (%r s) divided by time step (%r s) rounds to fewer than 1 step"
+                % (p.DurationSeconds, p.TimeStepSeconds)
+            )
+    if not _is_finite_positive(p.PulsePeriodSeconds):
+        problems.append(
+            "pulse period must be finite and positive, got %r" % p.PulsePeriodSeconds
+        )
     if not p.HaveValidSeedPoint:
         problems.append("seed point must have three finite coordinates")
+    for iolet in p.Iolets:
+        name = getattr(iolet, "Name", "iolet")
+        if not _is_finite_positive(iolet.Radius):
+            problems.append(
+                "%s radius must be finite and positive, got %r" % (name, iolet.Radius)
+            )
+        if not _vec_finite(iolet.Centre):
+            problems.append("%s centre must have three finite coordinates" % name)
+        if not _vec_finite(iolet.Normal):
+            problems.append("%s normal must have three finite components" % name)
+        elif (
+            iolet.Normal.x * iolet.Normal.x
+            + iolet.Normal.y * iolet.Normal.y
+            + iolet.Normal.z * iolet.Normal.z
+            == 0.0
+        ):
+            problems.append("%s normal must be non-zero" % name)
+        if hasattr(iolet, "Pressure") and not _vec_finite(iolet.Pressure):
+            problems.append("%s pressure must have three finite components" % name)
+        cond_type = getattr(iolet, "ConditionType", "pressure_cosine")
+        if cond_type not in CONDITION_TYPES:
+            problems.append("%s has unsupported condition type %r" % (name, cond_type))
+        elif cond_type == "velocity_parabolic":
+            if not _is_finite_positive(getattr(iolet, "MaxSpeed", None)):
+                problems.append(
+                    "%s max speed must be finite and positive, got %r"
+                    % (name, getattr(iolet, "MaxSpeed", None))
+                )
+        elif cond_type == "velocity_womersley":
+            pgrad = getattr(iolet, "PressureGradientAmplitude", None)
+            if not (isinstance(pgrad, (int, float)) and math.isfinite(pgrad)):
+                problems.append(
+                    "%s pressure gradient amplitude must be finite, got %r"
+                    % (name, pgrad)
+                )
+            if not _is_finite_positive(getattr(iolet, "WomersleyNumber", None)):
+                problems.append(
+                    "%s Womersley number must be finite and positive, got %r"
+                    % (name, getattr(iolet, "WomersleyNumber", None))
+                )
     for label, ext, path, valid in (
         ("geometry", ".gmy", p.OutputGeometryFile, p.HaveValidOutputGeometryFile),
         ("XML", ".xml", p.OutputXmlFile, p.HaveValidOutputXmlFile),
@@ -168,9 +272,14 @@ def main():
     profile = args.pop("profile")[0]
     stl_units = args.pop("stl_units")
     seed = args.pop("seed")
+    inlet_condition = args.pop("inlet_condition")
+    inlet_max_speed = args.pop("inlet_max_speed")
+    inlet_pgrad_amp = args.pop("inlet_pgrad_amp")
+    inlet_womersley = args.pop("inlet_womersley")
 
     # Import our module late to give erroneous args a chance to be caught
     # quickly
+    from ..Model.Iolets import Inlet
     from ..Model.Profile import Profile
     from ..Model.Vector import Vector
 
@@ -184,6 +293,17 @@ def main():
 
     # Override any values given on the command line.
     p.UpdateAttributesBasedOnCmdLineArgs(args)
+
+    for iolet in p.Iolets:
+        if isinstance(iolet, Inlet):
+            if inlet_condition is not None:
+                iolet.ConditionType = inlet_condition
+            if inlet_max_speed is not None:
+                iolet.MaxSpeed = inlet_max_speed
+            if inlet_pgrad_amp is not None:
+                iolet.PressureGradientAmplitude = inlet_pgrad_amp
+            if inlet_womersley is not None:
+                iolet.WomersleyNumber = inlet_womersley
 
     problems = check_profile(p)
     if problems:

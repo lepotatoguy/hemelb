@@ -50,9 +50,11 @@ unsigned int ValidateGeometrySize(int blockSize, const Index& blockCounts) {
 GeometryWriter::GeometryWriter(const std::string& OutputGeometryFile,
                                int BlockSize,
                                Index BlockCounts)
-    : OutputGeometryFile(OutputGeometryFile), BlockSize(BlockSize) {
+    : OutputGeometryFile(OutputGeometryFile),
+      tempGeometryFile(OutputGeometryFile + ".tmp"),
+      BlockSize(BlockSize) {
   const auto maxBlockBytes = ValidateGeometrySize(BlockSize, BlockCounts);
-  auto blockBufferPool = std::make_unique<BufferPool>(maxBlockBytes);
+  this->BlockBufferPool = std::make_unique<BufferPool>(maxBlockBytes);
 
   for (unsigned int i = 0; i < 3; ++i) {
     this->BlockCounts[i] = BlockCounts[i];
@@ -91,68 +93,72 @@ GeometryWriter::GeometryWriter(const std::string& OutputGeometryFile,
   this->headerBufferLength =
       static_cast<unsigned int>(nBlocks * geometry::HeaderRecordLength);
   this->bodyStart = this->headerStart + this->headerBufferLength;
-  auto headerBuffer = std::make_unique<char[]>(this->headerBufferLength);
-  auto headerEncoder = std::make_unique<hemelb::io::XdrMemWriter>(
-      headerBuffer.get(), this->headerBufferLength);
+  this->headerBuffer = std::make_unique<char[]>(this->headerBufferLength);
+  this->headerEncoder = std::make_unique<hemelb::io::XdrMemWriter>(
+      this->headerBuffer.get(), this->headerBufferLength);
 
-  std::FILE* headerFile = std::fopen(this->OutputGeometryFile.c_str(), "wb");
+  std::FILE* headerFile = std::fopen(this->tempGeometryFile.c_str(), "wb");
   if (!headerFile)
     throw GenerationErrorMessage("Failed to create geometry file: " +
                                  this->OutputGeometryFile);
   const bool written =
       std::fwrite(preamble.data(), 1, preamble.size(), headerFile) ==
           preamble.size() &&
-      std::fwrite(headerBuffer.get(), 1, this->headerBufferLength,
+      std::fwrite(this->headerBuffer.get(), 1, this->headerBufferLength,
                   headerFile) == this->headerBufferLength;
   const bool closed = std::fclose(headerFile) == 0;
-  if (!written || !closed)
+  if (!written || !closed) {
+    std::remove(this->tempGeometryFile.c_str());
     throw GenerationErrorMessage(
         "Failed to write geometry preamble and header: " +
         this->OutputGeometryFile);
+  }
 
-  this->bodyFile = std::fopen(this->OutputGeometryFile.c_str(), "ab");
-  if (!this->bodyFile)
+  this->bodyFile.reset(std::fopen(this->tempGeometryFile.c_str(), "ab"));
+  if (!this->bodyFile) {
+    std::remove(this->tempGeometryFile.c_str());
     throw GenerationErrorMessage(
         "Failed to reopen geometry file for block data: " +
         this->OutputGeometryFile);
-  this->BlockBufferPool = blockBufferPool.release();
-  this->headerBuffer = headerBuffer.release();
-  this->headerEncoder = headerEncoder.release();
+  }
 }
 
 GeometryWriter::~GeometryWriter() {
-  delete this->headerEncoder;
-  delete[] this->headerBuffer;
-  // Check this is still here as Close() will delete this
-  if (this->bodyFile != NULL)
-    std::fclose(this->bodyFile);
-  delete this->BlockBufferPool;
+  this->bodyFile.reset();
+  if (!this->committed && !this->tempGeometryFile.empty())
+    std::remove(this->tempGeometryFile.c_str());
 }
 
 void GeometryWriter::Close() {
+  if (!this->bodyFile)
+    throw GenerationErrorMessage("Geometry file is already closed: " +
+                                 this->OutputGeometryFile);
   // Close the geometry file
-  if (std::fclose(this->bodyFile) != 0) {
-    this->bodyFile = nullptr;
+  if (std::fclose(this->bodyFile.release()) != 0)
     throw GenerationErrorMessage("Failed to close geometry block data: " +
                                  this->OutputGeometryFile);
-  }
-  this->bodyFile = NULL;
 
   // Reopen it, write the header buffer, close it.
-  std::FILE* cfg = std::fopen(this->OutputGeometryFile.c_str(), "rb+");
+  std::FILE* cfg = std::fopen(this->tempGeometryFile.c_str(), "rb+");
   if (!cfg)
     throw GenerationErrorMessage("Failed to reopen geometry file for header: " +
                                  this->OutputGeometryFile);
   const bool written =
       std::fseek(cfg, this->headerStart, SEEK_SET) == 0 &&
-      std::fwrite(this->headerBuffer, 1, this->headerBufferLength, cfg) ==
+      std::fwrite(this->headerBuffer.get(), 1, this->headerBufferLength, cfg) ==
           this->headerBufferLength;
   const bool closed = std::fclose(cfg) == 0;
   if (!written || !closed)
     throw GenerationErrorMessage("Failed to finish geometry header: " +
                                  this->OutputGeometryFile);
+
+  if (std::rename(this->tempGeometryFile.c_str(),
+                  this->OutputGeometryFile.c_str()) != 0)
+    throw GenerationErrorMessage("Failed to publish geometry file: " +
+                                 this->OutputGeometryFile);
+  this->committed = true;
 }
 
 BlockWriter* GeometryWriter::StartNextBlock() {
-  return new BlockWriter(this->BlockBufferPool);
+  return new BlockWriter(this->BlockBufferPool.get());
 }

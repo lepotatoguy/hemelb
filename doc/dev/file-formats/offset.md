@@ -1,30 +1,34 @@
-# Offset files
+# Offset files (`.off`)
 
-Each extraction or checkpoint file (`name.xtr`) has an offset file
-(`name.off`) next to it. It stores where each MPI rank of the simulation wrote its contiguous
-chunk of data. The checkpoint reader also uses the offsets when restarting
-with a different number of ranks. See
-[checkpoint-restart.md](../checkpoint-restart.md) for the current behavior.
+Every extraction or checkpoint series (`name.xtr`) writes a companion `.off`
+file recording the byte range written by each MPI rank. The checkpoint loader
+uses this file to locate each timestep record even when restarting on a
+different number of MPI ranks; see [Checkpoint restart](../checkpoint-restart.md).
 
-The file has a header and a body.
+All fields are big-endian XDR.
 
-## Header
-This contains, encoded as uint32, in order:
- - HemeLbMagicNumber
- - OffsetMagicNumber (0x6F666604, that is "off" followed by 4)
- - OffsetVersionNumber (currently 1)
- Then, encoded as an int32 (because MPI defines it as signed)
- - Number of ranks
+## Header (16 bytes)
+
+| Order | Type | Field | Notes |
+| :---: | :--- | :--- | :--- |
+| 1 | `uint32` | `HemeLbMagicNumber` | `0x686c6221` (`"hlb!"`) |
+| 2 | `uint32` | `OffsetMagicNumber` | `0x6f666604` (`"off\x04"`) |
+| 3 | `uint32` | `OffsetVersionNumber` | Currently `1` |
+| 4 | `int32` | `RankCount` | Signed because MPI defines rank counts as `int` |
 
 ## Body
 
-This holds number of ranks + 1 entries, XDR encoded as uint64. Each
-gives the offset (in number of bytes) into the extraction file of the
-start of that rank's chunk. The final value holds the
-just-past-the-end value.
+An array of `RankCount + 1` values encoded as `uint64`:
 
-The byte length of a complete timestep record, including its 8-byte timestep
-number, is `data[n_ranks] - data[0]`. These offsets describe the first record;
-subsequent records use the same stride. For single-timestep file patterns,
-HemeLB removes `%d` before choosing the shared offset filename, so
-`checkpoint_%d.xtr` uses `checkpoint_.off`.
+- `data[r]` is the starting byte offset in the `.xtr` file for rank `r`'s
+  contiguous chunk of the first timestep record.
+- `data[RankCount]` is the one-past-the-end byte offset of that record.
+
+### Record stride & shared filenames
+
+- Total byte length of one complete timestep record (including its leading
+  8-byte timestep number) is `data[RankCount] - data[0]`. Subsequent timesteps
+  in a multi-timestep `.xtr` file repeat with the same stride.
+- For single-timestep filename patterns containing `%d`, HemeLB strips `%d` to
+  form the shared offset filename (for example, `checkpoint_%d.xtr` pairs with
+  `checkpoint_.off`).

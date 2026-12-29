@@ -89,6 +89,63 @@ def test_check_profile_rejects_non_positive_voxel(profile_dir):
     p = load(profile_dir / "test.pr2")
     p.VoxelSize = 0.0
     assert any("voxel size" in msg for msg in check_profile(p))
+    p.VoxelSize = float("inf")
+    assert any("voxel size" in msg for msg in check_profile(p))
+
+
+def test_check_profile_rejects_invalid_timing_and_iolet_geometry(profile_dir):
+    from HlbGmyTool.Model.Vector import Vector
+
+    p = load(profile_dir / "test.pr2")
+    p.TimeStepSeconds = 0.0
+    p.DurationSeconds = -1.0
+    p.PulsePeriodSeconds = float("nan")
+    p.Iolets[0].Radius = 0.0
+    p.Iolets[0].Normal = Vector(0.0, 0.0, 0.0)
+
+    problems = check_profile(p)
+
+    assert any("time step" in msg for msg in problems)
+    assert any("duration" in msg for msg in problems)
+    assert any("pulse period" in msg for msg in problems)
+    assert any("radius" in msg for msg in problems)
+    assert any("normal must be non-zero" in msg for msg in problems)
+
+
+def test_check_profile_rejects_duration_shorter_than_half_step(profile_dir):
+    p = load(profile_dir / "test.pr2")
+    p.TimeStepSeconds = 1.0
+    p.DurationSeconds = 0.1
+    assert any("fewer than 1 step" in msg for msg in check_profile(p))
+
+
+def test_cli_velocity_preset_options_and_validation(profile_dir):
+    args = parser.parse_args(
+        [
+            "p.pr2",
+            "--inlet-condition",
+            "velocity_womersley",
+            "--inlet-max-speed",
+            "0.2",
+            "--inlet-pgrad-amp",
+            "15.0",
+            "--inlet-womersley",
+            "2.5",
+        ]
+    )
+    assert args.inlet_condition == "velocity_womersley"
+    assert args.inlet_max_speed == 0.2
+    assert args.inlet_pgrad_amp == 15.0
+    assert args.inlet_womersley == 2.5
+
+    p = load(profile_dir / "test.pr2")
+    p.Iolets[0].ConditionType = "velocity_parabolic"
+    p.Iolets[0].MaxSpeed = 0.0
+    assert any("max speed" in msg for msg in check_profile(p))
+
+    p.Iolets[0].ConditionType = "velocity_womersley"
+    p.Iolets[0].WomersleyNumber = -1.0
+    assert any("Womersley number" in msg for msg in check_profile(p))
 
 
 def test_profile_reads_decimal_exponent_written_without_a_point(profile_dir):

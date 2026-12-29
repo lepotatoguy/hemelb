@@ -147,9 +147,15 @@ class ProfileController(
 
         if dialog.ShowModal() == wx.ID_OK:
             try:
+                from ..Model.Profile import Profile
+
+                # Load into a fresh Profile first so a corrupt or unreadable
+                # file cannot leave the live GUI state half-mutated.
+                staged = Profile()
+                staged.LoadFromFile(dialog.GetPath())
                 # Detach the editor from the old iolet before replacing rows.
                 self.Iolets.SelectedIndex = None
-                self.delegate.LoadFromFile(dialog.GetPath())
+                self.delegate.CloneFrom(staged)
                 if hasattr(self, "Pipeline"):
                     # Fit after all iolets have loaded, so the previous profile's
                     # planes do not determine the new geometry's camera bounds.

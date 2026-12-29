@@ -7,7 +7,11 @@ from contextlib import contextmanager
 import os.path
 
 from ..Model.Profile import FakeUnpickler as ProfileFakeUnpickler
-from ..Model.Profile import LEGACY_CARDIAC_PERIOD_S, Profile
+from ..Model.Profile import (
+    LEGACY_CARDIAC_PERIOD_S,
+    MigrateLegacyProfileFields,
+    Profile,
+)
 from ..Model.Vector import Vector
 from ..Model.Iolets import Inlet, Outlet
 from .Observer import Observable
@@ -130,23 +134,8 @@ def UpdateProfileAttributes(profile):
         continue
 
     # Ancient arb. params
-    pulsatile_period_s = LEGACY_CARDIAC_PERIOD_S
     reference_pressure_mmHg = 80.0
-
-    if hasattr(profile, "Cycles") ^ hasattr(profile, "Steps"):
-        raise ValueError("Profile has only one of Cycles and Steps")
-
-    if hasattr(profile, "Cycles") and hasattr(profile, "Steps"):
-        # Really old
-        # First check doesn't have new style time info
-        if hasattr(profile, "TimeStepSeconds") or hasattr(profile, "DurationSeconds"):
-            raise ValueError("Legacy profile mixes old and new timing fields")
-        if profile.Steps <= 0 or profile.Cycles <= 0:
-            raise ValueError("Profile Steps and Cycles must be positive")
-        profile.TimeStepSeconds = pulsatile_period_s / profile.Steps
-        profile.DurationSeconds = pulsatile_period_s * profile.Cycles
-        del profile.Cycles
-        del profile.Steps
+    MigrateLegacyProfileFields(profile)
 
     unusedAttrs = list(profile.__dict__.keys())
     for attr in Profile._Args:

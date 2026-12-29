@@ -74,3 +74,32 @@ def test_intersection_rejects_hit_outside_segment():
 
     assert t == np.finfo(float).max
     assert point is None
+
+
+def test_velocity_condition_equations_and_yaml_schema():
+    default_inlet = Inlet()
+    default_yaml = default_inlet.Yamlify()
+    assert "ConditionType" not in default_yaml
+    assert "MaxSpeed" not in default_yaml
+
+    parabolic = Inlet(ConditionType="velocity_parabolic", MaxSpeed=0.25)
+    assert parabolic.PressureEquation == "v_max = 0.25 m/s (parabolic)"
+    parabolic_yaml = parabolic.Yamlify()
+    assert parabolic_yaml["ConditionType"] == "velocity_parabolic"
+    reloaded = Inlet()
+    reloaded.LoadFrom(parabolic_yaml)
+    assert reloaded.ConditionType == "velocity_parabolic"
+    assert reloaded.MaxSpeed == pytest.approx(0.25)
+
+    womersley = Inlet(
+        ConditionType="velocity_womersley",
+        PressureGradientAmplitude=12.5,
+        WomersleyNumber=3.2,
+    )
+    assert womersley.PressureEquation == "dP/dx = 12.5 mmHg/m, alpha = 3.2"
+    womersley_yaml = womersley.Yamlify()
+    assert womersley_yaml["ConditionType"] == "velocity_womersley"
+    reloaded_w = Inlet()
+    reloaded_w.LoadFrom(womersley_yaml)
+    assert reloaded_w.PressureGradientAmplitude == pytest.approx(12.5)
+    assert reloaded_w.WomersleyNumber == pytest.approx(3.2)

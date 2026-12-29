@@ -120,6 +120,9 @@ namespace hemelb::geometry
         //! Communicator for all ranks that will need a slice of the geometry
         net::IOCommunicator computeComms;
 
+        //! Cached file size in bytes read during ReadPreamble()
+        MPI_Offset fileSize = 0;
+
         //! How many blocks with at least one fluid site
         U64 nFluidBlocks;
         //! The number of fluid sites on each block in the file.

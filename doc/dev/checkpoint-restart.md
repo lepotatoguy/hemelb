@@ -1,60 +1,66 @@
 # Restarting a checkpoint with a different MPI process count
 
-A fluid checkpoint can be restarted with a different number of MPI
-processes from the run that saved it. The checkpoint file format is
-unchanged: version 5, one double-precision distributions field, no field offsets.
-The [user workflow](../user/checkpoints.md) explains saving files and configuring
-a restart.
+Fluid checkpoints can be loaded on a different MPI rank count than the run
+that wrote them, without changing the file format (extraction version 5, one
+double-precision `distributions` field, no field offsets). For end-user setup,
+see [Save and restart a fluid checkpoint](../user/checkpoints.md).
 
-## How the reader works
+## Redistribution algorithm
 
-The reader (`Code/extraction/LocalDistributionInput.cc`) treats the saved
-grid position as the identity of a site:
+`Code/extraction/LocalDistributionInput.cc` identifies every saved site by its
+3D integer grid coordinate rather than writer rank order:
 
-1. It checks the checkpoint header, offset file, site count, and
-   distribution field against the current run.
-2. Current processes divide the saved site records evenly between them for
-   reading, regardless of how many processes wrote the file.
-3. Each process finds the current owner of every site it read, and the
-   processes exchange site records with `MPI_Alltoallv` in batches of at
-   most 64 MiB per round.
-4. Each owner copies the saved distributions into its site storage. Invalid,
-   repeated, or missing sites are errors on every rank.
+1. **Header & metadata validation (`RunOnIORank`):** Rank 0 checks that both
+   the checkpoint `.xtr` and offset `.off` exist as regular files, validates
+   the headers, site count, `voxel_size`, `origin`, and distribution field,
+   and broadcasts any failure message to all ranks before throwing—so error
+   paths never deadlock other ranks inside `MPI_Bcast`.
+2. **Collective chunk reading:** Current ranks divide the saved site records
+   evenly regardless of writer rank count and read them collectively with
+   `MpiFile::ReadAtAll`.
+3. **Batched exchange:** Each rank determines the new owner of every site it
+   read and exchanges records via `MPI_Alltoallv` in bounded batches (sized
+   for HPC rank counts with hoisted round buffers and safe handling of empty
+   sends/receives).
+4. **Local population & completeness checks:** Each owner copies received
+   distributions into its site array. Invalid, duplicate, or missing sites
+   trigger a coordinated error across all ranks.
 
-The offset file is still required. It gives the start and length of a
-checkpoint record; its saved process count no longer has to match the
-current one. The file layouts are described in
-[extraction.md](file-formats/extraction.md) and
-[offset.md](file-formats/offset.md).
+The `.off` file remains required to locate each timestep record's start byte
+and length (`data[n_ranks] - data[0]`), though its stored writer rank count no
+longer needs to match the reader rank count. See
+[Extraction format](file-formats/extraction.md) and
+[Offset format](file-formats/offset.md).
 
-The reader assumes the timestep is the first 8 bytes of each record, which
-holds because the I/O rank (rank 0) writes it first
-(`LocalPropertyOutput.cc`); a `static_assert` on `IOCommunicator::IO_RANK`
-keeps this true.
+The reader relies on the 8-byte timestep being written at the start of each
+record by rank 0 (`LocalPropertyOutput.cc`), enforced by a `static_assert` on
+`IOCommunicator::IO_RANK`.
 
-## Requirements and limits
+## Validation rules
 
-- The restarted run must have the same fluid site coordinates and the same
-  number of distributions per site. Both are checked.
-- The voxel size and origin in the checkpoint header must match the current
-  geometry (to within 1e-9 of a voxel). `SimBuilder` passes them to
-  `CheckpointInitialCondition`, and a mismatch is an error,
-  so a checkpoint cannot be loaded into a different geometry that happens to
-  have the same site coordinates.
-- A checkpoint and its offset file must come from the same run.
+- **Exact site & distribution match:** Total fluid sites, every site's integer
+  grid coordinate, and distributions per site must match the current domain.
+- **Physical geometry match:** Checkpoint `voxel_size` and `origin` must match
+  the XML configuration within `1e-9 × max(|voxel_size|, |origin[i]|)`,
+  preventing accidental loading into a shifted or rescaled domain with
+  identical lattice indices.
+- **Paired files:** `.xtr` and `.off` must belong to the same output series.
 
-## Testing
+## Automated tests
 
-`Code/tests/checkpoint_restart_mpi.py` runs the bundled `large_cylinder`
-case for four timesteps, restarts from timestep 2 with a different process
-count, and compares the distributions at timestep 4 by grid position. It
-also checks that a checkpoint is rejected by a run with a different voxel
-size or origin (these rejection cases run on one rank):
+`Code/tests/checkpoint_restart_mpi.py` runs `large_cylinder` for 4 steps,
+restarts from step 2 across `2→1`, `1→2`, `2→4`, and `1→1` rank counts, and
+verifies exact distribution equality at step 4 by grid coordinate. It also
+verifies clean, deadlock-free rejection on **both 1 and 2 ranks** (with strict
+timeouts) for:
+
+- Mismatched `voxel_size` or `origin`
+- Missing checkpoint file
+- Non-existent target `<time>` timestep
 
 ```sh
-python3 Code/tests/checkpoint_restart_mpi.py --hemelb /path/to/hemelb
+MPIRUN_FLAGS=--oversubscribe python3 Code/tests/checkpoint_restart_mpi.py --hemelb /path/to/hemelb
 ```
 
-`ctest` runs it (test `checkpoint-restart-mpi`), and so does the "Main
-application" CI workflow. Extra `mpirun` flags (for example
-`--oversubscribe`) can be passed in the `MPIRUN_FLAGS` environment variable.
+Registered in CTest as `checkpoint-restart-mpi` and executed by both
+`Main application` and `Install script` CI workflows.

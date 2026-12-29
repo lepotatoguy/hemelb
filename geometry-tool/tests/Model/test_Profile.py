@@ -144,3 +144,33 @@ def test_reloading_a_profile_keeps_all_iolets(tmp_path):
         profile.LoadFromFile(str(tmp_path / "test.pr2"))
         assert len(profile.Iolets) == 2
         assert rows == [io.Name for io in profile.Iolets]
+
+
+def test_profile_save_accepts_bare_filename_in_cwd(tmp_path, monkeypatch):
+    import shutil
+
+    data = os.path.join(os.path.dirname(__file__), "data")
+    for name in ("test.pr2", "test.stl"):
+        shutil.copy(os.path.join(data, name), tmp_path / name)
+    profile = Profile()
+    profile.LoadFromFile(str(tmp_path / "test.pr2"))
+    monkeypatch.chdir(tmp_path)
+
+    profile.Save("bare_saved.pr2")
+
+    saved = tmp_path / "bare_saved.pr2"
+    assert saved.is_file()
+    reloaded = Profile()
+    reloaded.LoadFromFile(str(saved))
+    assert reloaded.StlFile == str(tmp_path / "test.stl")
+
+
+def test_empty_stl_does_not_mark_profile_loaded(tmp_path):
+    empty_stl = tmp_path / "empty.stl"
+    empty_stl.write_text("solid empty\nendsolid empty\n")
+
+    profile = Profile()
+    profile.StlFile = str(empty_stl)
+
+    assert profile.HasLoadedStlFile is False
+    assert profile.BoundingBoxSize == 0.0

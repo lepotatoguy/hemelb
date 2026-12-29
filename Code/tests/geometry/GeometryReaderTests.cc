@@ -172,6 +172,44 @@ namespace hemelb
                           Catch::Matchers::Contains("exceeds the 64 MiB read buffer"));
     }
 
+    TEST_CASE_METHOD(helpers::FolderTestFixture,
+                     "GeometryReader rejects non-finite intersection distance", "[geometry]") {
+      CopyResourceToTempdir("large_cylinder.gmy");
+      MoveToTempdir();
+      std::ifstream input("large_cylinder.gmy", std::ios::binary);
+      REQUIRE(input.is_open());
+      std::vector<char> sample(std::istreambuf_iterator<char>{input}, {});
+      input.close();
+
+      // Fluid site with first link as WALL and IEEE-754 quiet NaN distance.
+      const char nanWallSite[] = {
+          0, 0, 0, 1,              // FLUID
+          0, 0, 0, 1,              // CutType::WALL
+          0x7f, static_cast<char>(0xc0), 0, 0  // NaN float
+      };
+      std::vector<unsigned char> compressed(compressBound(sizeof(nanWallSite)));
+      uLongf compressedLength = compressed.size();
+      REQUIRE(compress2(compressed.data(), &compressedLength,
+                        reinterpret_cast<const Bytef*>(nanWallSite), sizeof(nanWallSite),
+                        Z_BEST_COMPRESSION) == Z_OK);
+      constexpr std::size_t bodyStart = 32 + 20 * 12;
+      constexpr std::size_t originalFirstBlockLength = 978;
+      WriteXdrUInt(sample, 36, compressedLength);
+      WriteXdrUInt(sample, 40, sizeof(nanWallSite));
+      std::vector<char> damaged(sample.begin(), sample.begin() + bodyStart);
+      damaged.insert(damaged.end(), compressed.begin(), compressed.begin() + compressedLength);
+      damaged.insert(damaged.end(), sample.begin() + bodyStart + originalFirstBlockLength, sample.end());
+      std::ofstream output("large_cylinder.gmy", std::ios::binary | std::ios::trunc);
+      output.write(damaged.data(), damaged.size());
+      REQUIRE(output.good());
+      output.close();
+
+      auto timings = std::make_unique<reporting::Timers>(Comms());
+      geometry::GeometryReader reader(lb::D3Q15::GetLatticeInfo(), *timings, Comms());
+      REQUIRE_THROWS_WITH(reader.LoadAndDecompose("large_cylinder.gmy"),
+                          Catch::Matchers::Contains("Wall intersection distance is not finite"));
+    }
+
     TEST_CASE_METHOD(helpers::FolderTestFixture, "GeometryReaderTests") {
       auto timings = std::make_unique<reporting::Timers>(Comms());
       

@@ -40,13 +40,12 @@ from vtk.util.numpy_support import vtk_to_numpy
 try:
     from vmtk.vtkvmtk import vtkvmtkPolyDataBoundaryExtractor
     from vmtk.vtkvmtk import vtkvmtkBoundaryReferenceSystems
-except ImportError as err:
-    raise ImportError(
-        "The geometry tool needs VMTK 1.5, which is only available from "
-        "conda-forge (not pip). Create the environment with "
-        "'conda env create -f geometry-tool/conda-environment.yml' and "
-        "activate it; see doc/user/geometry-tool.md."
-    ) from err
+
+    _HAVE_VMTK = True
+except ImportError:
+    vtkvmtkPolyDataBoundaryExtractor = None
+    vtkvmtkBoundaryReferenceSystems = None
+    _HAVE_VMTK = False
 
 # from CGAL.CGAL_Polyhedron_3 import Polyhedron_3
 
@@ -58,6 +57,7 @@ from .XmlWriter import XmlWriter
 from . import Generation
 
 np.seterr(divide="ignore")
+
 
 # Add Pythonic printing
 class DoubleVector(Generation.DoubleVector):
@@ -186,11 +186,28 @@ class PolyDataGenerator(GeometryGenerator):
         # An iolet can only cut the vessel if the surface comes within its
         # radius of its centre. If not, that end of the vessel stays closed.
         stl = profile.StlReader.GetOutput()
+        points = stl.GetPoints() if stl is not None else None
+        if (
+            points is None
+            or points.GetData() is None
+            or points.GetNumberOfPoints() == 0
+        ):
+            warnings.append("the input STL surface has no points.")
+            return warnings
         distance = vtkImplicitPolyDataDistance()
         distance.SetInput(stl)
-        vertices = vtk_to_numpy(stl.GetPoints().GetData())
+        vertices = vtk_to_numpy(points.GetData())
         for iolet in profile.Iolets:
+            if not np.isfinite(iolet.Radius) or iolet.Radius <= 0:
+                warnings.append(
+                    "%s has a non-positive or non-finite radius (%r)."
+                    % (iolet.Name, iolet.Radius)
+                )
+                continue
             centre = np.array([iolet.Centre.x, iolet.Centre.y, iolet.Centre.z])
+            if not np.all(np.isfinite(centre)):
+                warnings.append("%s has a non-finite centre." % iolet.Name)
+                continue
             nearest = abs(distance.EvaluateFunction(*centre))
             if nearest > iolet.Radius:
                 warnings.append(
@@ -211,7 +228,13 @@ class PolyDataGenerator(GeometryGenerator):
             # radius. If every nearby vertex is on the fluid side, the iolet is
             # beyond the end of the vessel and removes nothing.
             normal = np.array([iolet.Normal.x, iolet.Normal.y, iolet.Normal.z])
-            normal = normal / np.linalg.norm(normal)
+            norm = np.linalg.norm(normal)
+            if not np.isfinite(norm) or norm == 0.0:
+                warnings.append(
+                    "%s has a zero or non-finite normal vector." % iolet.Name
+                )
+                continue
+            normal = normal / norm
             offsets = vertices - centre
             near = np.linalg.norm(offsets, axis=1) <= iolet.Radius
             if near.any() and (offsets[near] @ normal).min() > 1e-3 * iolet.Radius:
@@ -564,16 +587,92 @@ class IntegerAdder(vtkProgrammableFilter):
     pass
 
 
+def _extract_boundary_loops(polydata):
+    """Extract ordered boundary vertex-ID loops from a clipped vtkPolyData.
+
+    Uses directed half-edges from the surface polygons so original point IDs
+    and winding orientation are preserved without VMTK.
+    """
+    polys = polydata.GetPolys()
+    polys.InitTraversal()
+    id_list = vtkIdList()
+    directed_edges = set()
+    edge_order = []
+    while polys.GetNextCell(id_list):
+        n = id_list.GetNumberOfIds()
+        if n < 3:
+            continue
+        for idx in range(n):
+            u = id_list.GetId(idx)
+            v = id_list.GetId((idx + 1) % n)
+            edge = (u, v)
+            if edge not in directed_edges:
+                directed_edges.add(edge)
+                edge_order.append(edge)
+
+    # A half-edge (u, v) lies on an open boundary iff its reverse (v, u) is absent.
+    outgoing = {}
+    boundary_edges = []
+    for u, v in edge_order:
+        if (v, u) not in directed_edges:
+            outgoing.setdefault(u, []).append(v)
+            boundary_edges.append((u, v))
+
+    visited = set()
+    loops = []
+    for start_u, start_v in boundary_edges:
+        if (start_u, start_v) in visited:
+            continue
+        loop = [start_u]
+        visited.add((start_u, start_v))
+        curr = start_v
+        while curr != start_u:
+            loop.append(curr)
+            next_candidates = outgoing.get(curr, ())
+            nxt = None
+            for cand in next_candidates:
+                if (curr, cand) not in visited:
+                    nxt = cand
+                    break
+            if nxt is None:
+                break
+            visited.add((curr, nxt))
+            curr = nxt
+        if len(loop) >= 3:
+            loops.append(loop)
+    return loops
+
+
+def _cap_boundaries_pure_vtk(clipped, newPoints, newPolys, newData, label_value):
+    """Cap open boundary loops of ``clipped`` using barycentre fan triangles."""
+    for loop in _extract_boundary_loops(clipped):
+        coords = np.array([clipped.GetPoint(pid) for pid in loop], dtype=float)
+        barycentre = coords.mean(axis=0).tolist()
+        barycentreId = newPoints.InsertNextPoint(barycentre)
+        n = len(loop)
+        trianglePoints = vtkIdList()
+        trianglePoints.SetNumberOfIds(3)
+        for j in range(n):
+            # Reverse the boundary edge direction so the cap faces outward
+            # consistently with the surrounding wall polygons.
+            trianglePoints.SetId(0, loop[(j + 1) % n])
+            trianglePoints.SetId(1, barycentreId)
+            trianglePoints.SetId(2, loop[j])
+            newPolys.InsertNextCell(trianglePoints)
+            newData.InsertNextValue(label_value)
+
+
 class PolyDataClipCapAndLabeller(vtkProgrammableFilter):
     """vtkFilter for clipping and capping a vtkPolyData surface, and labeling
     the cap with an integer cell data value.
     """
 
-    def __init__(self, Value=None, Iolet=None, SeedPoint=None):
+    def __init__(self, Value=None, Iolet=None, SeedPoint=None, use_vmtk=None):
         self.SetExecuteMethod(self._Execute)
         self.Value = Value
         self.Iolet = Iolet
         self.SeedPoint = (SeedPoint.x, SeedPoint.y, SeedPoint.z)
+        self.use_vmtk = _HAVE_VMTK if use_vmtk is None else bool(use_vmtk)
         return
 
     def SetValue(self, val):
@@ -648,41 +747,44 @@ class PolyDataClipCapAndLabeller(vtkProgrammableFilter):
         newData = vtkIntArray()
         newData.DeepCopy(clipped.GetCellData().GetScalars())
 
-        boundaryExtractor = vtkvmtkPolyDataBoundaryExtractor()
-        boundaryExtractor.SetInputData(clipped)
-        boundaryExtractor.Update()
-        boundaries = boundaryExtractor.GetOutput()
-        boundariesPointIdMap = boundaries.GetPointData().GetScalars()
-        for i in range(boundaries.GetNumberOfCells()):
-            boundary = vtkPolyLine.SafeDownCast(boundaries.GetCell(i))
+        if self.use_vmtk and _HAVE_VMTK:
+            boundaryExtractor = vtkvmtkPolyDataBoundaryExtractor()
+            boundaryExtractor.SetInputData(clipped)
+            boundaryExtractor.Update()
+            boundaries = boundaryExtractor.GetOutput()
+            boundariesPointIdMap = boundaries.GetPointData().GetScalars()
+            for i in range(boundaries.GetNumberOfCells()):
+                boundary = vtkPolyLine.SafeDownCast(boundaries.GetCell(i))
 
-            barycentre = [0.0, 0.0, 0.0]
-            vtkvmtkBoundaryReferenceSystems.ComputeBoundaryBarycenter(
-                boundary.GetPoints(), barycentre
-            )
-
-            barycentreId = newPoints.InsertNextPoint(barycentre)
-
-            numberOfBoundaryPoints = boundary.GetNumberOfPoints()
-            trianglePoints = vtkIdList()
-            trianglePoints.SetNumberOfIds(3)
-
-            for j in range(numberOfBoundaryPoints):
-                trianglePoints.SetId(
-                    0, boundariesPointIdMap.GetValue(boundary.GetPointId(j))
+                barycentre = [0.0, 0.0, 0.0]
+                vtkvmtkBoundaryReferenceSystems.ComputeBoundaryBarycenter(
+                    boundary.GetPoints(), barycentre
                 )
-                trianglePoints.SetId(1, barycentreId)
-                trianglePoints.SetId(
-                    2,
-                    boundariesPointIdMap.GetValue(
-                        boundary.GetPointId((j + 1) % numberOfBoundaryPoints)
-                    ),
-                )
-                newPolys.InsertNextCell(trianglePoints)
-                newData.InsertNextValue(self.Value)
+
+                barycentreId = newPoints.InsertNextPoint(barycentre)
+
+                numberOfBoundaryPoints = boundary.GetNumberOfPoints()
+                trianglePoints = vtkIdList()
+                trianglePoints.SetNumberOfIds(3)
+
+                for j in range(numberOfBoundaryPoints):
+                    trianglePoints.SetId(
+                        0, boundariesPointIdMap.GetValue(boundary.GetPointId(j))
+                    )
+                    trianglePoints.SetId(1, barycentreId)
+                    trianglePoints.SetId(
+                        2,
+                        boundariesPointIdMap.GetValue(
+                            boundary.GetPointId((j + 1) % numberOfBoundaryPoints)
+                        ),
+                    )
+                    newPolys.InsertNextCell(trianglePoints)
+                    newData.InsertNextValue(self.Value)
+                    continue
+
                 continue
-
-            continue
+        else:
+            _cap_boundaries_pure_vtk(clipped, newPoints, newPolys, newData, self.Value)
 
         output = self.GetPolyDataOutput()
         output.SetPoints(newPoints)

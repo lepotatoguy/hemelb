@@ -191,7 +191,7 @@ namespace hemelb::geometry
      */
     GmyReadResult GeometryReader::ReadPreamble()
     {
-      MPI_Offset fileSize = 0;
+      fileSize = 0;
       if (computeComms.AmNodeLeader())
         fileSize = file.GetSize();
       computeComms.GetNodeComm().Broadcast(fileSize, 0);
@@ -312,10 +312,6 @@ namespace hemelb::geometry
       std::uint64_t declaredBytes = 0;
       for (auto bytes: bytesPerCompressedBlock)
         declaredBytes += bytes;
-      MPI_Offset fileSize = 0;
-      if (computeComms.AmNodeLeader())
-        fileSize = file.GetSize();
-      computeComms.GetNodeComm().Broadcast(fileSize, 0);
       const auto bodyStart = gmy::PreambleLength + std::uint64_t(headerByteCount);
       if (std::uint64_t(fileSize) - bodyStart < declaredBytes)
         throw Exception() << "Geometry file is shorter than its declared block data";
@@ -643,6 +639,8 @@ namespace hemelb::geometry
         {
           isGmyWallSite = true;
           float distance = reader.read<float>();
+          if (!std::isfinite(distance))
+            throw Exception() << "Wall intersection distance is not finite";
           link.distanceToIntersection = distance;
         }
         // inlets and outlets (which together with none make up the other intersection types)
@@ -651,6 +649,8 @@ namespace hemelb::geometry
         {
           unsigned ioletId = reader.read<unsigned>();
           float distance = reader.read<float>();
+          if (!std::isfinite(distance))
+            throw Exception() << "Iolet intersection distance is not finite";
 
           link.ioletId = ioletId;
           link.distanceToIntersection = distance;
@@ -691,6 +691,10 @@ namespace hemelb::geometry
         readInSite.wallNormal[0] = reader.read<float>();
         readInSite.wallNormal[1] = reader.read<float>();
         readInSite.wallNormal[2] = reader.read<float>();
+        if (!std::isfinite(readInSite.wallNormal[0]) ||
+            !std::isfinite(readInSite.wallNormal[1]) ||
+            !std::isfinite(readInSite.wallNormal[2]))
+          throw Exception() << "Wall normal contains non-finite component";
       }
 
       return readInSite;

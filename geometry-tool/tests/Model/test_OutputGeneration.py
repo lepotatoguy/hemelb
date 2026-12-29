@@ -101,6 +101,62 @@ class TestPolyDataGenerator:
         assert len(generator.Warnings) == 1
         assert "seed point is not inside" in generator.Warnings[0]
 
+    def test_find_silent_problems_handles_zero_normal_without_crashing(self, tmpdir):
+        p = self._test_profile(tmpdir)
+        p.Iolets[0].Normal = Vector(0.0, 0.0, 0.0)
+        generator = OutputGeneration.PolyDataGenerator(p)
+        assert any("zero or non-finite normal" in w for w in generator.Warnings)
+
+    def test_xml_writer_supports_parabolic_and_womersley_velocity_inlets(self, tmpdir):
+        import xml.etree.ElementTree as ET
+
+        p = self._test_profile(tmpdir)
+        p.Iolets[0].ConditionType = "velocity_parabolic"
+        p.Iolets[0].MaxSpeed = 0.35
+        OutputGeneration.PolyDataGenerator(p).Execute()
+        root = ET.parse(p.OutputXmlFile).getroot()
+        cond = root.find("inlets/inlet/condition")
+        assert cond.get("type") == "velocity"
+        assert cond.get("subtype") == "parabolic"
+        assert cond.find("maximum").get("units") == "m/s"
+        assert float(cond.find("maximum").get("value")) == pytest.approx(0.35)
+        assert cond.find("radius").get("units") == "m"
+
+        p.Iolets[0].ConditionType = "velocity_womersley"
+        p.Iolets[0].PressureGradientAmplitude = 10.0
+        p.Iolets[0].WomersleyNumber = 2.4
+        p.PulsePeriodSeconds = 0.8
+        OutputGeneration.PolyDataGenerator(p).Execute()
+        root = ET.parse(p.OutputXmlFile).getroot()
+        cond = root.find("inlets/inlet/condition")
+        assert cond.get("type") == "velocity"
+        assert cond.get("subtype") == "womersley"
+        assert cond.find("pressure_gradient_amplitude").get("units") == "mmHg/m"
+        assert float(
+            cond.find("pressure_gradient_amplitude").get("value")
+        ) == pytest.approx(10.0)
+        assert cond.find("womersley_number").get("units") == "dimensionless"
+        assert float(cond.find("womersley_number").get("value")) == pytest.approx(2.4)
+        assert float(cond.find("period").get("value")) == pytest.approx(0.8)
+
+    def test_pure_vtk_boundary_capper_without_vmtk(self, tmpdir, monkeypatch):
+        # Verify the pure-VTK fallback produces the same valid geometry when
+        # VMTK is unavailable.
+        monkeypatch.setattr(OutputGeneration, "_HAVE_VMTK", False)
+        p = self._test_profile(tmpdir)
+        generator = OutputGeneration.PolyDataGenerator(p)
+        generator.Execute()
+        assert os.path.isfile(p.OutputGeometryFile)
+        assert os.path.getsize(p.OutputGeometryFile) > 0
+        # Compare fluid site count against the VMTK-generated reference.
+        ref = ConfigLoader(os.path.join(dataDir, "test.xml"))
+        ref.Load()
+        got = ConfigLoader(p.OutputXmlFile)
+        got.Load()
+        assert sum(got.Domain.BlockFluidSiteCounts) == sum(
+            ref.Domain.BlockFluidSiteCounts
+        )
+
     @pytest.mark.parametrize("capped", [True, False])
     @pytest.mark.parametrize("end_z, expect_warning", [(4.5, False), (5.5, True)])
     def test_open_and_closed_tubes(self, tmpdir, capped, end_z, expect_warning):
@@ -420,7 +476,6 @@ class CubeTestingGmyParser(BaseTestingGmyParser):
 
 
 class CubeNormalsTestingGmyParser(CubeTestingGmyParser):
-
     ValidNormals = np.array([(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0)], dtype=float)
 
     def OnEndSite(self, block, site):

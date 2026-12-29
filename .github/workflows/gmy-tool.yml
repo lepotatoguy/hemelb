@@ -4,6 +4,7 @@ on:
     branches:
       - main
       - 'fix/**'
+      - 'feat/**'
       - 'feature/**'
     paths:
       - '.github/workflows/gmy-*'
@@ -18,6 +19,17 @@ on:
       - Code/io/writers/Writer.cc
 
   pull_request:
+    paths:
+      - '.github/workflows/gmy-*'
+      - 'geometry-tool/**'
+      - Code/util/Vector3D.cc
+      - Code/geometry/SiteDataBare.cc
+      - Code/lb/lattices/D3Q27.cc
+      - Code/io/formats/geometry.cc
+      - Code/io/writers/xdr/XdrFileWriter.cc
+      - Code/io/writers/xdr/XdrMemWriter.cc
+      - Code/io/writers/xdr/XdrWriter.cc
+      - Code/io/writers/Writer.cc
 
   schedule:
     # Run every Monday 0700 UTC
@@ -25,6 +37,10 @@ on:
 
   workflow_dispatch:
     # Run on demand
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   lint-python:

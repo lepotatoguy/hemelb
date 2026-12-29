@@ -17,7 +17,9 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <limits>
 #include <numeric>
+#include <string>
 
 namespace hemelb::extraction {
   namespace fmt = hemelb::io::formats;
@@ -51,10 +53,39 @@ namespace hemelb::extraction {
     uint64_t constexpr totalXtrHeaderLength = fmt::extraction::MainHeaderLength + expectedFieldHeaderLength;
   }
 
+  template<typename Func>
+  void LocalDistributionInput::RunOnIORank(Func&& action) const {
+    std::string errorMessage;
+    if (comms.OnIORank()) {
+      try {
+        action();
+      } catch (std::exception const& err) {
+        errorMessage = err.what();
+        if (errorMessage.empty())
+          errorMessage = "Checkpoint read failed on I/O rank";
+      } catch (...) {
+        errorMessage = "Unknown error while reading checkpoint on I/O rank";
+      }
+    }
+    comms.Broadcast(errorMessage, comms.GetIORank());
+    if (!errorMessage.empty())
+      throw Exception() << errorMessage;
+  }
+
   void LocalDistributionInput::LoadDistribution(geometry::FieldData* latDat, std::optional<LatticeTimeStep>& targetTime)
   {
       auto&& dom = latDat->GetDomain();
       const auto NUMVECTORS = dom.GetLatticeInfo().GetNumVectors();
+      RunOnIORank([&]() {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(filePath, ec) || ec)
+          throw Exception() << "Checkpoint file " << filePath
+                            << " does not exist or is not a regular file";
+        ec.clear();
+        if (!std::filesystem::is_regular_file(offsetPath, ec) || ec)
+          throw Exception() << "Checkpoint offset file " << offsetPath
+                            << " does not exist or is not a regular file";
+      });
       auto inputFile = net::MpiFile::Open(comms, filePath, MPI_MODE_RDONLY);
       inputFile.SetView(0, MPI_CHAR, MPI_CHAR, "native");
       ReadExtractionHeaders(inputFile, NUMVECTORS);
@@ -85,7 +116,7 @@ namespace hemelb::extraction {
         return value;
       };
       uint64_t iTS = 0;
-      if (comms.OnIORank()) {
+      RunOnIORank([&]() {
         if (targetTime) {
           uint64_t low = 0, high = nTimes;
           while (low < high) {
@@ -100,36 +131,54 @@ namespace hemelb::extraction {
           iTS = nTimes - 1;
         }
         timestep = readTime(iTS);
-      }
+      });
       comms.Broadcast(iTS, comms.GetIORank());
       comms.Broadcast(timestep, comms.GetIORank());
       targetTime = timestep;
-      log::Logger::Log<log::Info, log::Singleton>("Reading checkpoint from timestep %d with index %d", timestep, iTS);
+      log::Logger::Log<log::Info, log::Singleton>(
+          "Reading checkpoint from timestep %llu with index %llu",
+          static_cast<unsigned long long>(timestep),
+          static_cast<unsigned long long>(iTS));
 
       // Each current rank reads a contiguous share of saved sites, irrespective
-      // of how many ranks wrote the checkpoint. Exchanges use bounded batches.
+      // of how many ranks wrote the checkpoint. Exchanges use bounded batches
+      // sized to keep per-rank buffers reasonable and avoid int overflow in
+      // MPI_Alltoallv even at large rank counts.
       const auto siteAtRank = [&](uint64_t rank) {
         return (checkpointSiteCount / comms.Size()) * rank +
                (checkpointSiteCount % comms.Size()) * rank / comms.Size();
       };
       const uint64_t firstSite = siteAtRank(comms.Rank());
       const uint64_t lastSite = siteAtRank(comms.Rank() + 1);
-      const uint64_t batchSites = std::max<uint64_t>(1, std::min<uint64_t>(8192,
-                                  std::min<uint64_t>(INT_MAX, 64 * 1024 * 1024) /
-                                  (siteLength * comms.Size())));
+      const uint64_t maxPerRankBatch = std::min<uint64_t>(65536, (16ULL * 1024 * 1024) / siteLength);
+      const uint64_t maxIntSafeBatch =
+          static_cast<uint64_t>(std::numeric_limits<int>::max()) / (siteLength * comms.Size());
+      const uint64_t batchSites = std::max<uint64_t>(1, std::min(maxPerRankBatch, maxIntSafeBatch));
       const uint64_t largestShare = siteAtRank(comms.Size()) - siteAtRank(comms.Size() - 1);
       const uint64_t rounds = largestShare / batchSites + (largestShare % batchSites != 0);
       std::vector<unsigned char> seen(dom.GetLocalFluidSiteCount(), 0);
       int invalidSite = 0;
+
+      // Reuse buffers across rounds to avoid repeated heap allocations.
+      std::vector<char> dataBuffer;
+      std::vector<std::vector<char>> outgoing(comms.Size());
+      std::vector<int> sendCounts(comms.Size()), sendOffsets(comms.Size());
+      std::vector<int> recvOffsets(comms.Size());
+      std::vector<char> sendBuffer;
+      std::vector<char> recvBuffer;
+      char emptyDummy = 0;
+
       for (uint64_t round = 0; round < rounds; ++round) {
         const uint64_t begin = std::min(lastSite, firstSite + round * batchSites);
         const uint64_t count = std::min(batchSites, lastSite - begin);
-        std::vector<char> dataBuffer(count * siteLength);
-        if (count)
-          inputFile.ReadAt(dataStart + iTS * allCoresWriteLength + 8 + begin * siteLength,
-                           to_span(dataBuffer));
+        dataBuffer.resize(count * siteLength);
+        const auto readOffset = dataStart + iTS * allCoresWriteLength + 8 + begin * siteLength;
+        auto readSpan = count ? std::span<char>(dataBuffer.data(), dataBuffer.size())
+                              : std::span<char>(&emptyDummy, 0);
+        inputFile.ReadAtAll(readOffset, readSpan);
 
-        std::vector<std::vector<char>> outgoing(comms.Size());
+        for (auto& portion : outgoing)
+          portion.clear();
         for (uint64_t site = 0; site < count; ++site) {
           const char* record = dataBuffer.data() + site * siteLength;
           io::XdrMemReader reader(record, 3 * sizeof(uint32_t));
@@ -146,27 +195,35 @@ namespace hemelb::extraction {
         if (comms.AllReduce(invalidSite, MPI_MAX))
           throw Exception() << "Checkpoint contains a site outside the current fluid geometry";
 
-        std::vector<int> sendCounts(comms.Size()), sendOffsets(comms.Size());
         int sendTotal = 0;
         for (int rank = 0; rank < comms.Size(); ++rank) {
           sendOffsets[rank] = sendTotal;
           sendCounts[rank] = int(outgoing[rank].size());
           sendTotal += sendCounts[rank];
         }
-        std::vector<char> sendBuffer;
+        sendBuffer.clear();
         sendBuffer.reserve(sendTotal);
         for (auto& portion : outgoing)
           sendBuffer.insert(sendBuffer.end(), portion.begin(), portion.end());
         auto recvCounts = comms.AllToAll(sendCounts);
-        std::vector<int> recvOffsets(comms.Size());
         int recvTotal = 0;
+        int recvOverflow = 0;
         for (int rank = 0; rank < comms.Size(); ++rank) {
+          if (recvCounts[rank] < 0 ||
+              recvCounts[rank] > std::numeric_limits<int>::max() - recvTotal) {
+            recvOverflow = 1;
+            break;
+          }
           recvOffsets[rank] = recvTotal;
           recvTotal += recvCounts[rank];
         }
-        std::vector<char> recvBuffer(recvTotal);
-        net::MpiCall{MPI_Alltoallv}(sendBuffer.data(), sendCounts.data(), sendOffsets.data(), MPI_BYTE,
-                                   recvBuffer.data(), recvCounts.data(), recvOffsets.data(), MPI_BYTE, comms);
+        if (comms.AllReduce(recvOverflow, MPI_MAX))
+          throw Exception() << "Checkpoint exchange batch exceeds MPI_Alltoallv buffer limit";
+        recvBuffer.resize(recvTotal);
+        char* sendPtr = sendBuffer.empty() ? &emptyDummy : sendBuffer.data();
+        char* recvPtr = recvBuffer.empty() ? &emptyDummy : recvBuffer.data();
+        net::MpiCall{MPI_Alltoallv}(sendPtr, sendCounts.data(), sendOffsets.data(), MPI_BYTE,
+                                   recvPtr, recvCounts.data(), recvOffsets.data(), MPI_BYTE, comms);
 
         for (uint64_t offset = 0; offset < recvBuffer.size(); offset += siteLength) {
           io::XdrMemReader reader(recvBuffer.data() + offset, siteLength);
@@ -200,7 +257,7 @@ namespace hemelb::extraction {
     void LocalDistributionInput::ReadExtractionHeaders(net::MpiFile& inputFile, const unsigned NUMVECTORS) {
       // The headers technically aren't needed (because of the offset
       // file), but we check that they are as expected.
-      if (comms.OnIORank()) {
+      RunOnIORank([&]() {
 	auto preambleBuf = std::vector<char>(fmt::extraction::MainHeaderLength);
 	inputFile.Read(to_span(preambleBuf));
 	auto preambleReader = io::XdrMemReader(preambleBuf);
@@ -248,17 +305,20 @@ namespace hemelb::extraction {
 
 	  if (expectedVoxelSize) {
 	    // Written from the same double values, so equal up to rounding.
-	    auto const tol = 1e-9 * std::abs(*expectedVoxelSize);
-	    auto const close = [tol](double a, double b) { return std::abs(a - b) <= tol; };
-	    if (!close(voxelSize, *expectedVoxelSize))
+	    auto const close = [](double a, double b, double scale) {
+	      return std::abs(a - b) <= 1e-9 * scale;
+	    };
+	    if (!close(voxelSize, *expectedVoxelSize, std::abs(*expectedVoxelSize)))
 	      throw Exception() << "Checkpoint was written with voxel size " << voxelSize
 				<< " m but this run uses " << *expectedVoxelSize << " m";
-	    for (int i = 0; i < 3; ++i)
-	      if (!close(origin[i], expectedOrigin[i]))
+	    for (int i = 0; i < 3; ++i) {
+	      auto const scale = std::max(std::abs(*expectedVoxelSize), std::abs(expectedOrigin[i]));
+	      if (!close(origin[i], expectedOrigin[i], scale))
 		throw Exception() << "Checkpoint was written with origin (" << origin[0] << ", "
 				  << origin[1] << ", " << origin[2] << ") m but this run uses ("
 				  << expectedOrigin[0] << ", " << expectedOrigin[1] << ", "
 				  << expectedOrigin[2] << ") m";
+	    }
 	  }
 	}
 	// Obtain the total number of sites, fields & header len
@@ -300,12 +360,12 @@ namespace hemelb::extraction {
 	if (distField.numberOfOffsets != 0)
 	  throw Exception() << "Checkpoint should not have offsets";
 
-      }
+      });
     }
 
     void LocalDistributionInput::ReadOffsets(const std::string& offsetFileName) {
-      // Only actually read on IO rank
-      if (comms.OnIORank()) {
+      // Only actually read on IO rank; errors are broadcast to all ranks.
+      RunOnIORank([&]() {
 	io::XdrFileReader offsetReader(offsetFileName);
 	uint32_t hlbMagicNumber, offMagicNumber, version;
 	int32_t nRanks;
@@ -344,7 +404,7 @@ namespace hemelb::extraction {
 	  previous = next;
 	}
 	allCoresWriteLength = previous - dataStart;
-      }
+      });
       comms.Broadcast(dataStart, comms.GetIORank());
       comms.Broadcast(checkpointSiteCount, comms.GetIORank());
       comms.Broadcast(allCoresWriteLength, comms.GetIORank());

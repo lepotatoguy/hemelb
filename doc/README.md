@@ -1,67 +1,75 @@
 # HemeLB documentation
 
-These guides describe `fix/hemelb-improvements`. The solver reads XML version 5,
-uses mmHg for pressure, and writes extraction/checkpoint version 5. The Python
-reader accepts extraction versions 4 and 5. Check the branch before following a
-guide: other branches may use different versions and units.
+> [!NOTE]
+> These guides apply to `fix/hemelb-improvements`: **XML version 5**,
+> **pressure in mmHg**, **stress/traction in Pa**, and **extraction/checkpoint
+> version 5** (the Python reader accepts extraction versions 4 and 5). Other
+> branches may use different formats or units—check `git branch --show-current`
+> before following a guide.
 
-## Start here
+## Recommended reading path
 
-1. [Install HemeLB and all related tools](user/install.md).
-2. [Run the example](user/getting-started.md) and inspect its output.
+1. [Install HemeLB and its tools](user/install.md).
+2. [Run the quick-start cylinder example](user/getting-started.md) and inspect the output.
 3. [Generate a geometry](user/geometry-tool.md) from your own STL surface.
-4. [Configure the simulation](user/XmlConfiguration.md), including field output.
-5. [Run the simulation](https://github.com/lepotatoguy/hemelb/blob/fix/hemelb-improvements/doc/user/main-application.md#run).
-6. [Analyse the results](user/python-tools.md).
-7. (Optional) [Resume from a saved checkpoint](user/checkpoints.md) if the simulation stops before it finishes.
+4. [Configure the simulation](user/XmlConfiguration.md) (boundaries, units, and field output).
+5. [Run the simulation](user/main-application.md#run) (using `hemelb-confcheck --check-geometry` first).
+6. [Analyse and export results](user/python-tools.md) in Python, CSV, VTU, or XDMF for ParaView.
+7. *(Optional)* [Save and resume checkpoints](user/checkpoints.md) across runs or MPI rank counts.
 
-| Task | Reference |
+## All guides
+
+| Task | Guide |
 | :--- | :--- |
-| Manual installation or cluster build | [Build and run](user/main-application.md) |
-| Change lattice, collision model, or boundary implementation | [CMake options](user/CMakeOptions.md) |
-| Use a per-site velocity profile | [Non-cylindrical velocity inlets](user/non-cylindrical-velocity-inlets.md) |
-| Try a complete STL/profile/GMY/XML case | [Example files](../examples/README.md) |
-| Diagnose installation or simulation errors | [Troubleshooting](user/troubleshooting.md) |
-| Develop and test the code | [Developer guide](dev/README.md) |
-| Inspect binary file layouts | [Geometry](dev/file-formats/geometry.md), [extraction](dev/file-formats/extraction.md), [offsets](dev/file-formats/offset.md) |
-| Understand changes in this fork | [Changelog](../CHANGELOG.md) |
+| Manual builds or HPC cluster modules | [Build and run](user/main-application.md) |
+| Choose lattice, collision model, or boundaries | [CMake options](user/CMakeOptions.md) |
+| Configure per-site velocity weights | [Non-cylindrical velocity inlets](user/non-cylindrical-velocity-inlets.md) |
+| Explore the bundled STL/profile/GMY/XML case | [Example files](../examples/README.md) |
+| Diagnose install, build, or runtime errors | [Troubleshooting](user/troubleshooting.md) |
+| Run test suites or contribute code | [Developer guide](dev/README.md) |
+| Inspect binary file layouts | [Geometry](dev/file-formats/geometry.md), [Extraction](dev/file-formats/extraction.md), [Offsets](dev/file-formats/offset.md) |
+| Review branch changes | [Changelog](../CHANGELOG.md) |
 
 ## Files and units
 
-Pressure uses mmHg and pressure gradients use mmHg/m. Stress and traction use
-Pa; velocity uses m/s, length uses m, and time uses s. The solver calculates in
-lattice units.
+All physical inputs and outputs on this branch follow consistent units while
+the solver computes internally in lattice units:
 
-| File | Purpose | Units and interpretation |
+- **Pressure:** `mmHg` (gradients in `mmHg/m`)
+- **Stress and traction:** `Pa`
+- **Velocity:** `m/s` · **Length:** `m` · **Time:** `s` · **Phase:** `rad`
+
+| File | Purpose | Units and conventions |
 | :--- | :--- | :--- |
-| `.stl` | Triangulated vessel surface | Coordinates use the units selected in the geometry profile |
-| `.pr2` | YAML geometry profile | Centres, radii, seed point, and voxel size use STL units; time settings use seconds |
+| `.stl` | Triangulated vessel surface | Coordinates use the units selected in the geometry profile (`m`, `mm`, or `µm`) |
+| `.pr2` | YAML geometry profile | Centres, radii, seed point, and voxel size in STL units; timing in seconds |
 | `.gmy` | Voxelised geometry and boundary links | Integer lattice coordinates; physical origin and voxel size come from the XML |
-| `.xml` | Simulation configuration | Version 5: positions in metres, times in seconds, pressures in mmHg |
-| `.xtr` | Extracted fields or checkpoint distributions | Version 5 output; velocity in m/s, pressure in mmHg; grid coordinates are integer lattice positions |
-| `.off` | Companion extraction offsets | Byte offsets for the MPI ranks that wrote the data; required for checkpoint loading |
+| `.xml` | Simulation configuration | Version 5: positions in `m`, times in `s`, pressures in `mmHg` |
+| `.xtr` | Extracted fields or checkpoints | Version 5 output; velocity in `m/s`, pressure in `mmHg`, integer grid coordinates |
+| `.off` | Companion extraction offsets | Byte offsets per writer MPI rank; required when loading checkpoints |
 
-A normal run creates `report.txt`, `report.xml`, and an `Extracted/` directory
-inside the folder passed to `-out`. Field files are created only when the XML
-requests them. See [build and run](user/main-application.md#run).
+A standard run creates `report.txt`, `report.xml`, and `Extracted/` inside the
+`-out` directory. Field files are written only when `<properties>` requests
+them; see [Build and run](user/main-application.md#run).
 
 ## Glossary
 
 | Term | Meaning |
 | :--- | :--- |
-| Lattice site | A point in the regular simulation grid; fluid sites hold the simulated fluid |
-| Voxel size | Distance between neighbouring lattice sites |
-| Block | A group of sites distributed between MPI ranks; the geometry tool writes blocks of 8×8×8 sites |
-| Iolet | An inlet or outlet, defined by its position, normal, and boundary condition |
-| Seed point | A point inside the desired fluid region, used to keep the closest surface piece during geometry preparation |
-| MPI rank | One process in the parallel solver run |
-| Extraction | Fields sampled from the simulation at selected sites and timesteps |
-| Checkpoint | Saved fluid distributions used to resume a run; keep the matching `.off` file |
+| **Lattice site** | A point on the regular 3D simulation grid; fluid sites hold the simulated fluid |
+| **Voxel size** | Physical distance between neighbouring lattice sites |
+| **Block** | A cubic group of sites distributed across MPI ranks (8×8×8 sites from the geometry tool) |
+| **Iolet** | An inlet or outlet defined by its position, inward normal, and boundary condition |
+| **Seed point** | A point strictly inside the fluid region used to keep the matching surface component during geometry generation |
+| **MPI rank** | One parallel process in a solver run |
+| **Extraction** | Physical fields sampled at selected sites and timesteps |
+| **Checkpoint** | Double-precision fluid distributions saved for restarting a run (keep the matching `.off` file) |
 
 ## For developers
 
-The [developer guide](dev/README.md) explains build folders, test suites, and
-CI triggers. Implementation notes cover [geometry reading](dev/geometry-reading.md),
-[checkpoint loading](dev/checkpoint-restart.md), and
-[legacy components](dev/legacy-code.md). Historical machine notes are in
-[machine-specific build notes](user/machine-specific-build-notes/archer2.md).
+See the [developer guide](dev/README.md) for build layouts, test suites, and
+CI coverage. Deep-dive notes cover [geometry reading](dev/geometry-reading.md),
+[checkpoint restart](dev/checkpoint-restart.md),
+[ParaView validation](dev/paraview-validation.md), and
+[legacy components](dev/legacy-code.md). Historical cluster notes live in
+[ARCHER2 build notes](user/machine-specific-build-notes/archer2.md).

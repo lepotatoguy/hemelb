@@ -7,6 +7,7 @@
 #define HEMELBSETUPTOOL_GEOMETRYWRITER_H
 
 #include <cstdio>
+#include <memory>
 #include <string>
 
 #include "Index.h"
@@ -23,24 +24,38 @@ class GeometryWriter {
                  int BlockSize,
                  Index BlockCounts);
 
+  GeometryWriter(const GeometryWriter&) = delete;
+  GeometryWriter& operator=(const GeometryWriter&) = delete;
+  GeometryWriter(GeometryWriter&&) = delete;
+  GeometryWriter& operator=(GeometryWriter&&) = delete;
+
   ~GeometryWriter();
 
   void Close();
   BlockWriter* StartNextBlock();
 
  protected:
+  struct FileCloser {
+    void operator()(std::FILE* fp) const {
+      if (fp)
+        std::fclose(fp);
+    }
+  };
+
   std::string OutputGeometryFile;
+  std::string tempGeometryFile;
+  bool committed = false;
   int BlockSize;
   Index BlockCounts;
 
   int headerStart = 0;
-  XdrWriter* headerEncoder = nullptr;
   unsigned int headerBufferLength = 0;
-  char* headerBuffer = nullptr;
+  std::unique_ptr<char[]> headerBuffer;
+  std::unique_ptr<XdrWriter> headerEncoder;
 
   int bodyStart = 0;
-  FILE* bodyFile = nullptr;
-  BufferPool* BlockBufferPool = nullptr;
+  std::unique_ptr<std::FILE, FileCloser> bodyFile;
+  std::unique_ptr<BufferPool> BlockBufferPool;
   friend class BlockWriter;
 };
 

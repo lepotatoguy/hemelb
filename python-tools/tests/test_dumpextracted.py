@@ -138,3 +138,47 @@ def test_fast_writer_matches_reference(diffTestDir):
         fast = StringIO()
         dump_module._write_rows(fields, prop._fieldSpec, fast)
         assert fast.getvalue() == _reference_rows(fields, prop._fieldSpec)
+
+
+def test_chunked_writer_and_tidy_csv_mode(monkeypatch):
+    fields = np.zeros(
+        5,
+        dtype=[("grid", ">i4", (3,)), ("pressure", ">f4")],
+    )
+    for i in range(5):
+        fields["grid"][i] = (i, i + 1, i + 2)
+        fields["pressure"][i] = float(i) * 0.5
+
+    class FakeProperty:
+        siteCount = 5
+        fieldCount = 2
+        originMetres = np.zeros(3)
+        voxelSizeMetres = 0.5
+        _fieldSpec = [
+            ("grid", None, None, (3,), 0),
+            ("pressure", None, None, (), 0),
+        ]
+        times = [10, 20]
+
+        def __init__(self, filename):
+            pass
+
+        def GetByTimeStep(self, timestep):
+            return fields
+
+    # Small chunk size must match single-chunk reference output byte-for-byte.
+    chunked = StringIO()
+    dump_module._write_rows(fields, FakeProperty._fieldSpec, chunked, chunk_size=2)
+    assert chunked.getvalue() == _reference_rows(fields, FakeProperty._fieldSpec)
+
+    monkeypatch.setattr(dump_module, "ExtractedProperty", FakeProperty)
+    tidy_out = StringIO()
+    unpack("fake.xtr", stream=tidy_out, timesteps=[20], tidy=True)
+    lines = tidy_out.getvalue().splitlines()
+    assert lines[0] == "timestep,grid_0,grid_1,grid_2,pressure"
+    assert len(lines) == 6
+    assert lines[1] == "20,0,1,2,0.0"
+    assert lines[-1] == "20,4,5,6,2.0"
+
+    with pytest.raises(ValueError, match="not found in extraction"):
+        unpack("fake.xtr", stream=StringIO(), timesteps=[999])

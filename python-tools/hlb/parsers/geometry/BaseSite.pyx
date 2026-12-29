@@ -3,8 +3,7 @@
 # file AUTHORS. This software is provided under the terms of the
 # license in the file LICENSE.
 
-# cython: language_level=2
-# (What Cython 0.29 used by default; Cython 3 would default to 3.)
+# cython: language_level=3
 cimport numpy as np
 import numpy as np
 import weakref
@@ -105,7 +104,7 @@ cdef class BaseSite:
             ioind = self.IOletIndex = np.empty(DIRECTIONS, dtype=np.int32)
             ioind[:] = NO_IOLET
             
-            for i in xrange(DIRECTIONS):
+            for i in range(DIRECTIONS):
                 itype[i] = loader.unpack_uint()
                 if itype[i] == INLET_INTERSECTION or itype[i] == OUTLET_INTERSECTION:
                     ioind[i] = loader.unpack_uint()

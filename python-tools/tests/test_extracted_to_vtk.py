@@ -152,6 +152,100 @@ def test_changed_site_set_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="site set changed at timestep 11"):
         export(source)
     assert not (tmp_path / "source.pvd").exists()
+    # Earlier frames written before the failure are cleaned up.
+    assert not (tmp_path / "source_7.vtu").exists()
+
+
+def test_binary_format_zero_pad_timesteps_and_overwrite(tmp_path):
+    source = _extraction(tmp_path / "source.xtr", version=5)
+    parsed = ExtractedProperty(str(source))
+
+    pvd = export(
+        source,
+        tmp_path / "bin_series",
+        data_mode="binary",
+        zero_pad=True,
+    )
+    datasets = ET.parse(pvd).getroot().findall("Collection/DataSet")
+    assert [node.get("file") for node in datasets] == [
+        "bin_series_07.vtu",
+        "bin_series_11.vtu",
+    ]
+    for timestep, node in zip(parsed.times, datasets):
+        path = pvd.parent / node.get("file")
+        assert all(
+            array.get("format") == "binary"
+            for array in ET.parse(path).iter("DataArray")
+        )
+        reader = vtk.vtkXMLUnstructuredGridReader()
+        reader.SetFileName(str(path))
+        reader.Update()
+        grid = reader.GetOutput()
+        assert reader.GetErrorCode() == 0
+        assert grid.GetNumberOfCells() == 2
+        assert grid.GetNumberOfPoints() == 12
+        data = parsed.GetByTimeStep(timestep)
+        rows = {tuple(row): index for index, row in enumerate(data.grid)}
+        coordinates = vtk_to_numpy(grid.GetCellData().GetArray("grid"))
+        order = [rows[tuple(coordinate)] for coordinate in coordinates]
+        np.testing.assert_array_equal(
+            vtk_to_numpy(grid.GetCellData().GetArray("pressure")),
+            data["pressure"][order],
+        )
+
+    # Subset export with overwrite=True replaces only selected files and PVD.
+    pvd2 = export(
+        source,
+        tmp_path / "bin_series",
+        data_mode="binary",
+        zero_pad=True,
+        timesteps=[11],
+        overwrite=True,
+    )
+    datasets2 = ET.parse(pvd2).getroot().findall("Collection/DataSet")
+    assert [node.get("file") for node in datasets2] == ["bin_series_11.vtu"]
+
+    with pytest.raises(ValueError, match="not found in extraction"):
+        export(source, tmp_path / "missing_ts", timesteps=[999])
+
+
+def test_xdmf_static_mesh_export_roundtrip(tmp_path):
+    source = _extraction(tmp_path / "source.xtr", version=4)
+    parsed = ExtractedProperty(str(source))
+
+    xdmf = export(source, tmp_path / "series.xdmf", step_length=0.01, data_mode="xdmf")
+    assert xdmf == tmp_path / "series.xdmf"
+    mesh_bin = tmp_path / "series_mesh.bin"
+    fields_bin = tmp_path / "series_fields.bin"
+    assert xdmf.is_file() and mesh_bin.is_file() and fields_bin.is_file()
+
+    root = ET.parse(xdmf).getroot()
+    grids = root.findall("Domain/Grid/Grid")
+    assert len(grids) == 2
+    assert [float(g.find("Time").get("Value")) for g in grids] == [0.07, 0.11]
+    # Both timesteps share the same single static mesh binary file and offsets.
+    topo_items = [g.find("Topology/DataItem") for g in grids]
+    geom_items = [g.find("Geometry/DataItem") for g in grids]
+    assert {item.text for item in topo_items} == {"series_mesh.bin"}
+    assert {item.get("Seek") for item in topo_items} == {topo_items[0].get("Seek")}
+    assert {item.get("Seek") for item in geom_items} == {geom_items[0].get("Seek")}
+
+    # Verify raw binary field data for timestep 11 (which had reordered site rows).
+    step11_attrs = {a.get("Name"): a for a in grids[1].findall("Attribute")}
+    p_item = step11_attrs["pressure"].find("DataItem")
+    raw_fields = fields_bin.read_bytes()
+    p_seek = int(p_item.get("Seek"))
+    p_vals = np.frombuffer(raw_fields, dtype=np.float32, count=2, offset=p_seek)
+    first_coords = [tuple(int(c) for c in row) for row in parsed.GetByIndex(0).grid]
+    step11_data = parsed.GetByTimeStep(11)
+    rows11 = {tuple(int(c) for c in row): i for i, row in enumerate(step11_data.grid)}
+    expected_p = step11_data["pressure"][[rows11[c] for c in first_coords]]
+    np.testing.assert_array_equal(p_vals, expected_p)
+
+    # Refuses existing XDMF outputs unless overwrite=True.
+    with pytest.raises(ValueError, match="output already exists"):
+        export(source, tmp_path / "series", data_mode="xdmf")
+    export(source, tmp_path / "series", data_mode="xdmf", overwrite=True)
 
 
 def test_help_missing_input_and_default_prefix(tmp_path, capsys):

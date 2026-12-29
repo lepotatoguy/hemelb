@@ -116,27 +116,64 @@ class Iolet(Observable, metaclass=AutoReg):
     pass
 
 
+CONDITION_TYPES = (
+    "pressure_cosine",
+    "velocity_parabolic",
+    "velocity_womersley",
+)
+
+
 class SinusoidalPressureIolet(Iolet):
     """Do not instantiate"""
 
     _Args = Iolet._Args.copy()
     _Args["Pressure"] = Vector(0.0, 0.0, 0.0)
+    _Args["ConditionType"] = "pressure_cosine"
+    _Args["MaxSpeed"] = 0.1
+    _Args["PressureGradientAmplitude"] = 0.0
+    _Args["WomersleyNumber"] = 1.0
 
     def __init__(self, **kwargs):
         Iolet.__init__(self, **kwargs)
 
+        self.AddDependency("PressureEquation", "ConditionType")
         self.AddDependency("PressureEquation", "Pressure.x")
         self.AddDependency("PressureEquation", "Pressure.y")
         self.AddDependency("PressureEquation", "Pressure.z")
+        self.AddDependency("PressureEquation", "MaxSpeed")
+        self.AddDependency("PressureEquation", "PressureGradientAmplitude")
+        self.AddDependency("PressureEquation", "WomersleyNumber")
         return
 
     @property
     def PressureEquation(self):
+        cond = self.ConditionType
+        if cond == "velocity_parabolic":
+            return "v_max = %.6g m/s (parabolic)" % self.MaxSpeed
+        if cond == "velocity_womersley":
+            return "dP/dx = %.6g mmHg/m, alpha = %.6g" % (
+                self.PressureGradientAmplitude,
+                self.WomersleyNumber,
+            )
         avg = self.Pressure.x
         amp = self.Pressure.y
         phs = self.Pressure.z
         # The phase is written to the XML, and used by HemeLB, in radians.
         return "p = %.6g + %.6g cos(wt + %.6g rad)" % (avg, amp, phs)
+
+    def Yamlify(self):
+        dic = Iolet.Yamlify(self)
+        # Omit optional velocity keys for the default cosine pressure condition
+        # so existing .pr2 schemas remain unchanged.
+        if dic.get("ConditionType", "pressure_cosine") == "pressure_cosine":
+            for key in (
+                "ConditionType",
+                "MaxSpeed",
+                "PressureGradientAmplitude",
+                "WomersleyNumber",
+            ):
+                dic.pop(key, None)
+        return dic
 
     pass
 

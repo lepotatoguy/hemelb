@@ -7,8 +7,10 @@
 """Poiseuille flow regression test.
 
 Generates a straight pipe from resources/poiseuille_flow_test.pr2 with
-hlb-gmy-cli, runs HemeLB with a 16 mmHg pressure difference, and compares
-the velocity across the pipe with the analytical Poiseuille profile.
+hlb-gmy-cli, runs HemeLB with a 0.5 mmHg pressure difference (stable LBGK
+relaxation time tau ~= 0.586 and low Mach number), and compares both the
+velocity profile and wall shear stress across the pipe with the analytical
+Poiseuille solution.
 
 Needs hemelb, hlb-gmy-cli (geometry tool) and the hlb Python tools. Set
 HEMELB_EXECUTABLE to choose the hemelb binary (default: hemelb on PATH) and
@@ -17,11 +19,11 @@ MPIRUN_FLAGS for extra launcher flags (for example --oversubscribe).
 Run with:  python3 poiseuilleflowtest.py
 """
 
+import math
 import os
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -39,13 +41,18 @@ except ImportError:  # plotting is optional
     plt = None
 
 RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
+PRESSURE_DIFF_MMHG = 0.5
+TIME_STEP_S = 2e-4
+TOTAL_STEPS = 2500
 
 
 def prepare_inputs(directory):
-    """Generate the geometry and XML, then add the run length and outputs.
+    """Generate the geometry and XML, then set stable run length and outputs.
 
-    The run length and the two line extractions are those of
-    resources/poiseuille_flow_test_master.xml, written in the current XML format.
+    The sample profile's default voxel size (0.167 mm) is unstable with the
+    legacy 16 mmHg / 5e-6 s settings (tau ~= 0.502). Using 0.5 mmHg and
+    dt = 2e-4 s gives tau ~= 0.586, low Mach number, and converged steady
+    Poiseuille flow within 2500 timesteps.
     """
     for name in ("poiseuille_flow_test.pr2", "poiseuille_flow_test.stl"):
         shutil.copy(os.path.join(RESOURCES, name), directory)
@@ -56,6 +63,10 @@ def prepare_inputs(directory):
         state = yaml.safe_load(stream)
     for iolet in state["Iolets"]:
         iolet["Radius"] = 1.5
+        if iolet.get("Type") == "Inlet":
+            iolet["Pressure"]["x"] = PRESSURE_DIFF_MMHG
+        elif iolet.get("Type") == "Outlet":
+            iolet["Pressure"]["x"] = 0.0
     with open(profile, "w") as stream:
         yaml.safe_dump(state, stream)
     subprocess.run(
@@ -67,15 +78,15 @@ def prepare_inputs(directory):
     xml_path = os.path.join(directory, "poiseuille_flow_test.xml")
     tree = ET.parse(xml_path)
     root = tree.getroot()
-    root.find("simulation/steps").set("value", "6000")
-    root.find("simulation/step_length").set("value", "5e-06")
+    root.find("simulation/steps").set("value", str(TOTAL_STEPS))
+    root.find("simulation/step_length").set("value", str(TIME_STEP_S))
     properties = ET.SubElement(root, "properties")
     for filename, field_type, field_name in (
         ("velocity_40mm_in.dat", "velocity", "velocity_40mm_in"),
         ("shear_stress_40mm_in.dat", "shearstress", "shear_stress_40mm_in"),
     ):
         output = ET.SubElement(
-            properties, "propertyoutput", file=filename, period="6000"
+            properties, "propertyoutput", file=filename, period=str(TOTAL_STEPS)
         )
         line = ET.SubElement(output, "geometry", type="line")
         ET.SubElement(line, "point", value="(-0.75e-3,0.0,10e-3)", units="m")
@@ -86,111 +97,158 @@ def prepare_inputs(directory):
 
 class TestPoiseuilleFlowTest(unittest.TestCase):
     @classmethod
-    def setUpClass(self):
-        self.viscosity = 4e-3  # HemeLB's default dynamic viscosity (Pa s)
-        self.pressure_diff = 16 * 133.3223874  # 16mmHg in Pa
-        self.pipe_length = 6e-2  # 60mm in m
+    def setUpClass(cls):
+        cls.viscosity = 4e-3  # HemeLB's default dynamic viscosity (Pa s)
+        cls.pressure_diff = PRESSURE_DIFF_MMHG * 133.3223874  # Pa
+        cls.pipe_length = 6e-2  # 60mm in m
 
-        self.temp_dir = tempfile.mkdtemp("_HemeLB_RegressionTest")
         hemelb = os.environ.get("HEMELB_EXECUTABLE") or shutil.which("hemelb")
         if hemelb is None:
             raise unittest.SkipTest("hemelb not found; set HEMELB_EXECUTABLE")
-        shutil.copy(hemelb, os.path.join(self.temp_dir, "hemelb"))
-        prepare_inputs(self.temp_dir)
-        os.chdir(self.temp_dir)
 
-    def test_run_simulation_and_check_output_created(self):
-        command = (
-            ["mpirun"]
-            + shlex.split(os.environ.get("MPIRUN_FLAGS", ""))
-            + ["-np", "4", "./hemelb", "-in", "poiseuille_flow_test.xml", "-out", "results"]
-        )
+        cls.orig_cwd = os.getcwd()
+        cls.temp_dir = tempfile.mkdtemp("_HemeLB_RegressionTest")
         try:
-            subprocess.call(command)
-        except OSError as e:
-            print("Call to HemeLB failed:", e, file=sys.stderr)
+            shutil.copy(hemelb, os.path.join(cls.temp_dir, "hemelb"))
+            prepare_inputs(cls.temp_dir)
+            command = (
+                ["mpirun"]
+                + shlex.split(os.environ.get("MPIRUN_FLAGS", ""))
+                + [
+                    "-np",
+                    "4",
+                    os.path.join(cls.temp_dir, "hemelb"),
+                    "-in",
+                    "poiseuille_flow_test.xml",
+                    "-out",
+                    "results",
+                ]
+            )
+            result = subprocess.run(
+                command,
+                cwd=cls.temp_dir,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"HemeLB run failed (exit {result.returncode}):\n{result.stdout}"
+                )
+        except Exception:
+            shutil.rmtree(cls.temp_dir, ignore_errors=True)
+            raise
 
-        # Make sure the .dat files have been created
-        self.assertTrue(os.path.isfile("results/Extracted/velocity_40mm_in.dat"))
-        self.assertTrue(os.path.isfile("results/Extracted/shear_stress_40mm_in.dat"))
+    @classmethod
+    def tearDownClass(cls):
+        os.chdir(cls.orig_cwd)
+        shutil.rmtree(cls.temp_dir, ignore_errors=True)
 
-    def compute_analytical_velocity(self, site_data):
-        x_coord = site_data[0]
-        dist_centre = abs(self.centre - x_coord)
-        analytical_vel = (
+    def _result_path(self, filename):
+        return os.path.join(self.temp_dir, "results", "Extracted", filename)
+
+    def test_output_files_created(self):
+        self.assertTrue(os.path.isfile(self._result_path("velocity_40mm_in.dat")))
+        self.assertTrue(os.path.isfile(self._result_path("shear_stress_40mm_in.dat")))
+
+    def compute_analytical_velocity(self, radial_dist, radius):
+        return (
             (1 / (4 * self.viscosity))
             * (self.pressure_diff / self.pipe_length)
-            * (pow(self.radius, 2) - pow(dist_centre, 2))
+            * max(0.0, pow(radius, 2) - pow(radial_dist, 2))
         )
-        return analytical_vel
+
+    def compute_analytical_shear_stress(self, radial_dist):
+        # For steady Poiseuille flow, tau(r) = (dP / (2 L)) * r.
+        return 0.5 * (self.pressure_diff / self.pipe_length) * radial_dist
 
     def test_velocity_profile(self):
-        filename = "results/Extracted/velocity_40mm_in.dat"
+        filename = self._result_path("velocity_40mm_in.dat")
         propFile = ExtractedProperty(filename)
+        self.assertEqual(list(propFile.times), [TOTAL_STEPS])
 
-        # Print some basic information about the properties extracted
-        print('# Dump of file "{}"'.format(filename))
-        print("# File has {} sites.".format(propFile.siteCount))
-        print("# File has {} fields:".format(propFile.fieldCount))
-        for name, xdrType, memType, length, offset in propFile._fieldSpec:
-            print('#     "{0}", length {1}'.format(name, length))
-        print("# Geometry origin = {} m".format(propFile.originMetres))
-        print("# Voxel size = {} m".format(propFile.voxelSizeMetres))
-
-        header = "# " + ", ".join(
-            name for name, xdrType, memType, length, offset in propFile._fieldSpec
-        )
-        print(header)
-
-        # Property extraction files could have info for more than one time step depending on the frequency requested
         for t in propFile.times:
             sites_along_line = propFile.GetByTimeStep(t)
-            print("# Timestep {:d}".format(t))
-
-            # Create a list of tuples (x_coordinate, z_velocity) for all the sites along the line
-            coord_vel_along_line = [
-                (site.position[0], site.velocity_40mm_in[2]) for site in sites_along_line
-            ]
-            coord_vel_along_line.sort()  # Sorting the lists helps with plotting
-
-            # Work out pipe radius and z coordinate of the axis
-            max_coord = max(coord_vel_along_line)[0]
-            min_coord = min(coord_vel_along_line)[0]
-            self.radius = (
-                (max_coord - min_coord) / 2 + propFile.voxelSizeMetres / 2
-            )  # With bounce back, the actual wall is half a lattice site away
-            self.centre = (max_coord + min_coord) / 2
-
-            # Compute Poiseuille flow analytical solution along the line
-            analytical_solutions = list(
-                map(self.compute_analytical_velocity, coord_vel_along_line)
+            samples = sorted(
+                (site.position[0], site.position[1], site.velocity_40mm_in[2])
+                for site in sites_along_line
             )
+            self.assertGreater(len(samples), 0)
 
-            # Plot analytical and simulated velocity profiles
-            [coords, vels] = zip(*coord_vel_along_line)
+            xs = [s[0] for s in samples]
+            ys = [s[1] for s in samples]
+            centre_x = 0.5 * (min(xs) + max(xs))
+            centre_y = 0.5 * (min(ys) + max(ys))
+            # With simple bounce-back, the wall sits half a lattice spacing
+            # beyond the outermost fluid centres.
+            radius = 0.5 * (max(xs) - min(xs)) + 0.5 * propFile.voxelSizeMetres
+
+            analytical_solutions = [
+                self.compute_analytical_velocity(
+                    math.hypot(x - centre_x, y - centre_y), radius
+                )
+                for x, y, _ in samples
+            ]
+            computed_vels = [v for _, _, v in samples]
+            self.assertGreater(max(computed_vels), 0.025)
+
             if plt is not None:
-                plt.plot(coords, vels, "o-", label="HemeLB")
-                plt.plot(coords, analytical_solutions, "o-", label="Analytical")
-                plt.xlabel("Lattice site radius")
-                plt.ylabel("Velocity along the z axis")
+                plt.figure()
+                plt.plot(xs, computed_vels, "o-", label="HemeLB")
+                plt.plot(xs, analytical_solutions, "o-", label="Analytical")
+                plt.xlabel("x coordinate (m)")
+                plt.ylabel("Velocity along the z axis (m/s)")
                 plt.legend()
-                plt.savefig("poiseuille_velocity_profile.png")
+                plt.savefig(
+                    os.path.join(self.temp_dir, "poiseuille_velocity_profile.png")
+                )
+                plt.close()
 
-            # Compare simulation results with analytical solution
-            for analytical, (z_coord, computed) in zip(
-                analytical_solutions, coord_vel_along_line
+            for analytical, (x_coord, _, computed) in zip(
+                analytical_solutions, samples
             ):
                 self.assertAlmostEqual(
                     analytical,
                     computed,
-                    delta=1e-3,
-                    msg="Velocity {0} differs from analytical solution {1} at site with z coordinate {2}".format(
-                        computed, analytical, z_coord
+                    delta=2e-3,
+                    msg=(
+                        f"Velocity {computed} differs from analytical solution "
+                        f"{analytical} at x={x_coord}"
                     ),
                 )
 
     def test_shear_stress_profile(self):
-        pass
+        filename = self._result_path("shear_stress_40mm_in.dat")
+        propFile = ExtractedProperty(filename)
+        self.assertEqual(list(propFile.times), [TOTAL_STEPS])
+
+        for t in propFile.times:
+            sites_along_line = propFile.GetByTimeStep(t)
+            samples = [
+                (site.position[0], site.position[1], site.shear_stress_40mm_in)
+                for site in sites_along_line
+            ]
+            xs = [s[0] for s in samples]
+            ys = [s[1] for s in samples]
+            centre_x = 0.5 * (min(xs) + max(xs))
+            centre_y = 0.5 * (min(ys) + max(ys))
+
+            # HemeLB reports wall shear stress on wall-adjacent sites and
+            # NO_VALUE (+inf) on interior bulk fluid sites.
+            wall_samples = [(x, y, tau) for x, y, tau in samples if math.isfinite(tau)]
+            self.assertGreaterEqual(len(wall_samples), 2)
+            for x_coord, y_coord, computed in wall_samples:
+                radial_dist = math.hypot(x_coord - centre_x, y_coord - centre_y)
+                analytical = self.compute_analytical_shear_stress(radial_dist)
+                self.assertAlmostEqual(
+                    analytical,
+                    computed,
+                    delta=0.05,
+                    msg=(
+                        f"Wall shear stress {computed} Pa differs from analytical "
+                        f"{analytical} Pa at r={radial_dist}"
+                    ),
+                )
 
 
 if __name__ == "__main__":

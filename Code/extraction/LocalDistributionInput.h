@@ -56,6 +56,9 @@ namespace hemelb
 
     private:
 
+      template<typename Func>
+      void RunOnIORank(Func&& action) const;
+
       void ReadExtractionHeaders(net::MpiFile&, const unsigned NUMVECTORS);
       void ReadOffsets(const std::string&);
 

@@ -1,142 +1,136 @@
 # HemeLB developer guide
 
-Start with the [manual build guide](../user/main-application.md) and
-[CMake options](../user/CMakeOptions.md). These notes describe
-`fix/hemelb-improvements`; keep configuration units and binary formats aligned
-with the branch under test.
+Start with [Build and run](../user/main-application.md) and
+[CMake options](../user/CMakeOptions.md). These notes apply to
+`fix/hemelb-improvements` (**XML v5**, **pressure in mmHg**, **extraction v5**).
 
 ## Repository layout
 
-| Folder | Contents |
+| Directory | Contents |
 | :--- | :--- |
-| `Code/` | C++ MPI solver; unit tests in `Code/tests/` |
-| `geometry-tool/` | Python GUI/CLI and the C++ voxelisation extension |
-| `python-tools/` | `hlb` parsers and converters, including Cython extensions |
-| `dependencies/`, `CMake/` | Dependency builds, find modules, and shared options |
-| `Scripts/` | Installer and repository checks |
-| `doc/` | User guides, examples, and implementation/file-format references |
+| `Code/` | C++20 MPI solver, `hemelb-confcheck`, and Catch2/MPI tests (`Code/tests/`) |
+| `geometry-tool/` | `hlb-gmy-gui`, `hlb-gmy-cli`, `.pr2`/`.pro` profile models, and C++ voxelisation extension |
+| `python-tools/` | `hlb` parsers, CSV/VTK/XDMF/STL exporters, and Cython extensions |
+| `dependencies/`, `CMake/` | Super-build dependency rules, CMake find modules, and shared options |
+| `Scripts/` | Cross-platform installer (`install_hemelb.sh`), copyright and header-guard checks |
+| `examples/` | Bundled quick-start cylinder STL, `.pr2`, `.gmy`, and `.xml` |
+| `doc/` | User guides, binary format specifications, and implementation notes |
 
 ## Implementation references
 
 - [Geometry reading, validation, and decomposition](geometry-reading.md)
-- [Checkpoint loading across rank counts](checkpoint-restart.md)
-- File formats: [geometry](file-formats/geometry.md),
-  [legacy geometry](file-formats/old-geometry.md),
-  [extraction](file-formats/extraction.md), [offsets](file-formats/offset.md)
-- [Legacy components](legacy-code.md)
-- [Changelog](../../CHANGELOG.md), including recorded validation of earlier changes
+- [Checkpoint loading across MPI rank counts](checkpoint-restart.md)
+- [ParaView validation notes](paraview-validation.md)
+- Binary file formats: [Geometry](file-formats/geometry.md) ·
+  [Extraction](file-formats/extraction.md) ·
+  [Offsets](file-formats/offset.md) ·
+  [Legacy geometry](file-formats/old-geometry.md)
+- [Legacy and abandoned components](legacy-code.md)
+- [Changelog](../../CHANGELOG.md)
 
 ## How to run the tests
 
-### Solver tests
-
-For a code-only build with `HEMELB_BUILD_TESTS=ON`:
+### Solver C++ & MPI tests
 
 ```sh
+# Code-only build (with HEMELB_BUILD_TESTS=ON)
 ctest --test-dir build-code --output-on-failure
-```
 
-For a top-level super build, use its inner code build folder:
-
-```sh
+# Top-level super build
 ctest --test-dir build/hemelb-prefix/src/hemelb-build --output-on-failure
 ```
 
-CTest registers `hemelb-tests` and, if Python is found, `checkpoint-restart-mpi`.
-The installed `hemelb-tests` executable runs only the C++ unit suite. Run the
-portable-restart test separately when using an installed executable:
+CTest registers:
+1. `hemelb-tests` — Catch2 C++ unit test suite.
+2. `confcheck-four-cube` — `hemelb-confcheck --check-geometry` pre-flight test.
+3. `checkpoint-restart-mpi` *(when Python 3 is found)* — runs
+   `Code/tests/checkpoint_restart_mpi.py` across 2→1, 1→2, 2→4, and 1→1 rank
+   restarts plus 1- and 2-rank rejection checks (mismatched voxel size/origin,
+   missing checkpoint, missing target timestep) with deadlock timeouts.
+
+Run the restart script standalone against an installed binary:
 
 ```sh
-python3 Code/tests/checkpoint_restart_mpi.py --hemelb /path/to/hemelb
+MPIRUN_FLAGS=--oversubscribe python3 Code/tests/checkpoint_restart_mpi.py --hemelb /path/to/hemelb
 ```
 
-It covers 2-to-1, 1-to-2, 2-to-4, and 1-to-1 rank restarts, comparing final
-fluid distributions exactly by grid coordinate. Geometry-mismatch rejection
-is exercised on one rank. Set `MPIRUN_FLAGS` for launcher-specific flags if
-needed, for example `MPIRUN_FLAGS=--oversubscribe` with Open MPI on a small host.
-
-For an RBC-enabled build, CI also runs:
+For RBC-enabled builds, also run the parallel RBC suite:
 
 ```sh
 mpirun -n 4 build-code/tests/mpi_redblood_tests
 ```
 
-### Geometry and analysis tools
+### Geometry tool & Python tools
 
-Install both packages and activate their environment first. Run the geometry
-suite from `tests/` so it imports the installed generation extension:
+Activate the installed environment first and run geometry tests from
+`geometry-tool/tests/` (so Python imports the installed compiled extension):
 
 ```sh
 cd geometry-tool/tests
 pytest
+# On macOS (to include wxPython GUI tests):
+"$CONDA_PREFIX/python.app/Contents/MacOS/python" -m pytest
 ```
 
-GUI tests skip when wxPython is absent. For the Python tools, use tox, which
-builds the package in its test environment:
+For `python-tools` (uses `tox` and external fixtures from
+[hemelb-codes/hemelb-tests](https://github.com/hemelb-codes/hemelb-tests);
+pass an **absolute** path for `HEMELB_TESTS_DIR`):
 
 ```sh
 cd python-tools
-HEMELB_TESTS_DIR=/path/to/hemelb-tests tox -e py311
+HEMELB_TESTS_DIR=/abs/path/to/hemelb-tests tox -e py311
 ```
 
-The external fixtures come from
-[hemelb-codes/hemelb-tests](https://github.com/hemelb-codes/hemelb-tests), fetched
-by the [CI action](../../.github/actions/get-tests-repo/action.yml).
-Keep `HEMELB_TESTS_DIR` as an absolute path. Full fixture-dependent coverage
-requires that checkout; missing fixtures are not a successful full test run.
+### End-to-end & regression suites
 
-### End-to-end and stored-result tests
-
-| Test | Invocation or reference |
+| Suite | How to run / reference |
 | :--- | :--- |
-| Geometry generation, solver, and analytical pipe profile | From the repository root: `HEMELB_EXECUTABLE=/path/to/hemelb python Code/tests/pythontests/poiseuilleflowtest.py -v` in `gmy-tool` |
-| Stored fluid outputs and checkpoints | External `hemelb-tests` repository; commands and environment in [main-app.yml](../../.github/workflows/main-app.yml) |
-| Full installation and short solver run | [install-script.yml](../../.github/workflows/install-script.yml) |
-| Documentation example | [quick-start walkthrough](../user/getting-started.md) and [restart walkthrough](../user/checkpoints.md) |
+| Analytical Poiseuille flow (velocity + wall shear stress) | `HEMELB_EXECUTABLE=/path/to/hemelb python Code/tests/pythontests/poiseuilleflowtest.py -v` (in `gmy-tool`) |
+| Stored fluid & checkpoint regression fixtures | External `hemelb-tests` repo; see [main-app.yml](../../.github/workflows/main-app.yml) |
+| Full install, quick-start example, Linux Xvfb GUI, and Poiseuille flow | [install-script.yml](../../.github/workflows/install-script.yml) |
+| Walkthrough smoke tests | [Quick start](../user/getting-started.md) and [Checkpoints](../user/checkpoints.md) |
 
-## CI coverage and triggers
+## CI coverage and quality checks
 
-The workflows select pushes to `main`, `fix/**`, and `feature/**`, with path
-filters. A documentation-only push does not automatically run all suites.
-Pull requests, scheduled runs, and manual dispatch are also configured.
-Read each workflow before inferring coverage from a push or status badge.
+Workflows trigger on pushes to `main`, `fix/**`, `feat/**`, and `feature/**`
+(filtered by relevant paths), plus pull requests, weekly schedules, and manual
+dispatch.
 
 | Workflow | Configured coverage |
 | :--- | :--- |
-| [Main application](../../.github/workflows/main-app.yml) | GCC 11/12/13; fluid and RBC builds; unit, regression, and MPI tests |
-| [Geometry tool](../../.github/workflows/gmy-tool.yml) | Python 3.8 through 3.11; generation and profile tests; Python/C++ formatting |
-| [Python tools](../../.github/workflows/py-hemetools.yml) | Python 3.8 through 3.13; tox and Python formatting |
-| [Install script](../../.github/workflows/install-script.yml) | Ubuntu 24.04, macOS 14, macOS 15 Intel; install and end-to-end flow test |
+| [Main application](../../.github/workflows/main-app.yml) | Copyright/header-guard checks; GCC 11/12/13 fluid & RBC builds; Clang ASan/UBSan fluid tests; unit, confcheck, and MPI restart tests |
+| [Geometry tool](../../.github/workflows/gmy-tool.yml) | Python 3.8–3.11 generation/profile tests; Black 22 Python lint; `clang-format` C++ lint |
+| [Python tools](../../.github/workflows/py-hemetools.yml) | Python 3.8–3.13 `tox` tests (including VTK/XDMF/CSV exporters); Black 22 lint |
+| [Install script](../../.github/workflows/install-script.yml) | `ubuntu-24.04` (including headless Xvfb GUI tests) and `macos-latest` (Apple Silicon + Rosetta 2) on push/PR; adds `macos-15-intel` on weekly schedule/dispatch |
 
-This table describes the workflow configuration, not the result of any particular
-run. Check that run's logs before claiming a platform or configuration passes.
+Run repository checks locally before pushing:
 
-Repository checks include `python Scripts/checkCopyright.py`,
-`python Scripts/check_once_guards.py`, Black 22 for Python code, and the geometry
-extension's clang-format check. Follow the workflow's versions and scope.
+```sh
+python3 Scripts/checkCopyright.py
+python3 Scripts/check_once_guards.py
+```
+
+Also respect `black~=22.0` for edited Python files in `geometry-tool/` and
+`python-tools/`, and `.clang-format` for C++ files under
+`geometry-tool/HlbGmyTool/Model/Generation/`.
 
 ## Updating dependencies
 
-Library fallback URLs and versions live in `dependencies/<Name>/build.cmake`.
-The tool environment's main pins are in `geometry-tool/conda-environment.yml`;
-explicit locks in `geometry-tool/conda-lock/` contain exact package URLs.
-Build-isolation pins are separate in `geometry-tool/pyproject.toml`.
+- Bundled C++ fallback URLs/versions: `dependencies/<Name>/build.cmake`.
+- Conda tool pins: `geometry-tool/conda-environment.yml` and exact
+  `@EXPLICIT` platform locks in `geometry-tool/conda-lock/{osx-64,linux-64}.txt`.
+- Pip build-isolation pins: `geometry-tool/pyproject.toml`.
 
-When changing versions:
+When bumping versions:
+1. Update the pin source and regenerate both platform locks consistently.
+2. Verify each target platform creates the environment and builds/tests both
+   Python packages cleanly.
+3. Update [INSTALL](../../INSTALL) and [CHANGELOG.md](../../CHANGELOG.md) with
+   what changed and what was actually verified.
 
-1. Update the relevant source of pins and regenerate both platform locks using
-   conda/conda-lock tooling. Keep the environment file and lock files consistent.
-2. Verify each target platform can create the locked environment. An explicit
-   conda file starts with `@EXPLICIT`; it is not a cross-platform environment.
-3. Build the Python packages and run their tests in those environments. Check
-   the geometry tool's supported Python range when changing build-isolation pins.
-4. Update [INSTALL](../../INSTALL) and the changelog with what changed and what
-   actually ran. Keep unresolved platforms or missing fixtures explicit.
+## Documentation guidelines
 
-## Documentation changes
-
-Keep user commands consistent with the CLI entry points and CMake options.
-Run the bundled example after changing its XML or walkthrough, and check local
-Markdown links, including fragments. Format changes need updates to the user
-reference, binary-format notes, readers, and compatibility documentation together.
-Local `research/` files are ignored and are not part of distributed documentation.
+Keep CLI flags, CMake options, and XML schemas aligned with the code. After
+changing `examples/` or walkthroughs, re-run the example and verify all local
+Markdown links and `#anchors`. Local `research/` directories are gitignored
+and excluded from distributed docs.

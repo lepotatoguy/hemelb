@@ -6,11 +6,14 @@
 #include "configuration/SimBuilder.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <ranges>
 
 #include "geometry/GeometryReader.h"
 #include "lb/InitialCondition.h"
+#include "log/Logger.h"
 #include "redblood/FlowExtension.h"
 #include "reporting/Reporter.h"
 #include "util/variant.h"
@@ -43,8 +46,15 @@ namespace hemelb::configuration {
     geometry::GmyReadResult SimBuilder::ReadGmy(lb::LatticeInfo const& lat_info, reporting::Timers& timings, net::IOCommunicator& ioComms) const {
         auto const& gmy = config.GetDataFilePath();
         // Without this check a missing file only produces an MPI error
-        // pointing at MpiFile::Open.
-        if (!std::filesystem::is_regular_file(gmy))
+        // pointing at MpiFile::Open. Check on the I/O rank and broadcast so
+        // large runs do not hit the shared filesystem with a stat storm.
+        int exists = 0;
+        if (ioComms.OnIORank()) {
+            std::error_code ec;
+            exists = (!std::filesystem::is_regular_file(gmy, ec) || ec) ? 0 : 1;
+        }
+        ioComms.Broadcast(exists, ioComms.GetIORank());
+        if (!exists)
             throw Exception() << "Geometry file " << gmy
                               << " does not exist or is not a file. Check the path in"
                               << " <geometry><datafile path=\"...\"/> in the XML file;"
@@ -273,14 +283,29 @@ namespace hemelb::configuration {
                        net::MpiCommunicator const& comm) {
         // For inlets and outlets: one more than the largest id used locally.
         std::vector<int> used{0, 0};
+        int invalidId = 0;
+        std::vector<std::uint64_t> inletSiteCounts(nInlets, 0);
+        std::vector<std::uint64_t> outletSiteCounts(nOutlets, 0);
         for (site_t i = 0; i < domain.GetLocalFluidSiteCount(); ++i) {
             auto site = domain.GetSite(i);
             auto type = site.GetSiteType();
             if (type == geometry::INLET_TYPE || type == geometry::OUTLET_TYPE) {
+                int const id = site.GetIoletId();
+                if (id < 0 || id == std::numeric_limits<int>::max()) {
+                    invalidId = 1;
+                    continue;
+                }
                 int& n = used[type == geometry::OUTLET_TYPE ? 1 : 0];
-                n = std::max(n, site.GetIoletId() + 1);
+                n = std::max(n, id + 1);
+                if (type == geometry::INLET_TYPE && std::size_t(id) < nInlets)
+                    ++inletSiteCounts[id];
+                else if (type == geometry::OUTLET_TYPE && std::size_t(id) < nOutlets)
+                    ++outletSiteCounts[id];
             }
         }
+        if (comm.AllReduce(invalidId, MPI_MAX))
+            throw Exception() << "The geometry file contains a boundary site with an invalid iolet id.";
+
         used = comm.AllReduce(used, MPI_MAX);
 
         std::size_t const defined[2] = {nInlets, nOutlets};
@@ -292,6 +317,25 @@ namespace hemelb::configuration {
                                   << ". Add the missing " << names[k] << "s to the XML file (in the"
                                   << " same order as in the geometry tool profile), or regenerate"
                                   << " the geometry.";
+        }
+
+        if (nInlets > 0) {
+            inletSiteCounts = comm.AllReduce(inletSiteCounts, MPI_SUM);
+            for (std::size_t id = 0; id < nInlets; ++id) {
+                if (inletSiteCounts[id] == 0)
+                    log::Logger::Log<log::Warning, log::Singleton>(
+                        "Configuration defines inlet %zu, but the geometry has no fluid sites with that inlet id.",
+                        id);
+            }
+        }
+        if (nOutlets > 0) {
+            outletSiteCounts = comm.AllReduce(outletSiteCounts, MPI_SUM);
+            for (std::size_t id = 0; id < nOutlets; ++id) {
+                if (outletSiteCounts[id] == 0)
+                    log::Logger::Log<log::Warning, log::Singleton>(
+                        "Configuration defines outlet %zu, but the geometry has no fluid sites with that outlet id.",
+                        id);
+            }
         }
     }
 }

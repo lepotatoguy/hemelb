@@ -25,6 +25,38 @@ _LEGACY_MODULE = "HemeLbSetupTool"
 LEGACY_CARDIAC_PERIOD_S = 60.0 / 70.0
 
 
+def MigrateLegacyProfileFields(profile):
+    """Normalise legacy .pro timing and output-geometry attribute names in place."""
+    if hasattr(profile, "OutputConfigFile"):
+        outfile = profile.OutputConfigFile
+        del profile.OutputConfigFile
+        if outfile is not None:
+            base, ext = os.path.splitext(outfile)
+            if ext != ".gmy":
+                outfile = base + ".gmy"
+            profile.OutputGeometryFile = outfile
+    elif getattr(profile, "OutputGeometryFile", None) is not None:
+        outfile = profile.OutputGeometryFile
+        if isinstance(outfile, str):
+            base, ext = os.path.splitext(outfile)
+            if ext != ".gmy":
+                profile.OutputGeometryFile = base + ".gmy"
+
+    has_steps = hasattr(profile, "Steps")
+    has_cycles = hasattr(profile, "Cycles")
+    if has_steps != has_cycles:
+        raise ValueError("Profile has only one of Cycles and Steps")
+    if has_steps and has_cycles:
+        if hasattr(profile, "TimeStepSeconds") or hasattr(profile, "DurationSeconds"):
+            raise ValueError("Legacy profile mixes old and new timing fields")
+        if profile.Steps <= 0 or profile.Cycles <= 0:
+            raise ValueError("Profile Steps and Cycles must be positive")
+        profile.TimeStepSeconds = LEGACY_CARDIAC_PERIOD_S / profile.Steps
+        profile.DurationSeconds = LEGACY_CARDIAC_PERIOD_S * profile.Cycles
+        del profile.Cycles
+        del profile.Steps
+
+
 class FakeUnpickler(pickle.Unpickler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -180,8 +212,11 @@ class Profile(Observable):
 
         self.StlReader.SetFileName(self.StlFile)
         self.StlReader.Update()
-        self.VoxelSize = self.SideLengthCalculator.GetOutputValue()
         surf = self.StlReader.GetOutput()
+        if surf is None or surf.GetNumberOfPoints() == 0:
+            self.BoundingBoxSize = 0.0
+            return
+        self.VoxelSize = self.SideLengthCalculator.GetOutputValue()
         surf.ComputeBounds()
         bounds = surf.GetBounds()
         # VTK standard bounding box
@@ -272,19 +307,7 @@ class Profile(Observable):
             restored_fake = FakeUnpickler(f).load()
             halfway = restored_fake.__up__()
 
-        has_steps = hasattr(halfway, "Steps")
-        has_cycles = hasattr(halfway, "Cycles")
-        if has_steps != has_cycles:
-            raise ValueError("Profile has only one of Cycles and Steps")
-        if has_steps and has_cycles:
-            if hasattr(halfway, "TimeStepSeconds") or hasattr(
-                halfway, "DurationSeconds"
-            ):
-                raise ValueError("Legacy profile mixes old and new timing fields")
-            if halfway.Steps <= 0 or halfway.Cycles <= 0:
-                raise ValueError("Profile Steps and Cycles must be positive")
-            halfway.TimeStepSeconds = LEGACY_CARDIAC_PERIOD_S / halfway.Steps
-            halfway.DurationSeconds = LEGACY_CARDIAC_PERIOD_S * halfway.Cycles
+        MigrateLegacyProfileFields(halfway)
 
         base_path = os.path.dirname(os.path.abspath(filename))
         values = {}
@@ -374,7 +397,7 @@ class Profile(Observable):
         return
 
     def Save(self, filename):
-        basePath = str(os.path.dirname(filename))
+        basePath = os.path.dirname(os.path.abspath(filename))
         state = self.Yamlify()
         for attr in ("StlFile", "OutputXmlFile", "OutputGeometryFile"):
             value = state[attr]
