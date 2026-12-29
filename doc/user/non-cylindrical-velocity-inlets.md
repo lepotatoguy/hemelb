@@ -1,10 +1,10 @@
 # Velocity inlets with a per-site profile (non-cylindrical inlets)
 
 > [!NOTE]
-> Most simulations do not need this page. The default build uses **pressure**
-> boundaries (which work for any cross-section), and built-in velocity profiles
-> (`parabolic`, `womersley`) assume circular inlets. Use a *weights file* only
-> when you need a velocity inlet on a non-circular cross-section.
+> Most users do not need this page. The default build uses pressure boundaries
+> (which work for any cross-section), and built-in velocity profiles
+> (`parabolic`, `womersley`) handle circular inlets. Use a *weights file* only
+> for velocity inlets on a non-circular cross-section.
 
 ## 1. Build HemeLB with velocity inlets and weights support
 
@@ -75,9 +75,9 @@ python CreateEmptyWeightsFile.py profile.pr2 inlet0_velocity.txt.weights.txt
 
 > [!WARNING]
 > `CreateEmptyWeightsFile.py` dates from 2016, still calls the removed VTK 5
-> method `GetProducerPort`, and is not covered by CI tests. Expect to update
-> it for VTK 9 or generate the plain-text `x y z weight` file directly with
-> your own script.
+> method `GetProducerPort`, and is not tested in CI. Expect to update it for
+> VTK 9 or write the plain-text `x y z weight` file directly with your own
+> script.
 
 Once your weights file is ready, add `<properties>` as needed (see
 [XML configuration](XmlConfiguration.md)) and run with your custom executable.

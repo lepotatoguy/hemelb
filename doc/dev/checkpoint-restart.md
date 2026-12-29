@@ -32,9 +32,12 @@ longer needs to match the reader rank count. See
 [Extraction format](file-formats/extraction.md) and
 [Offset format](file-formats/offset.md).
 
-The reader relies on the 8-byte timestep being written at the start of each
-record by rank 0 (`LocalPropertyOutput.cc`), enforced by a `static_assert` on
-`IOCommunicator::IO_RANK`.
+> [!IMPORTANT]
+> **MPI deadlock & layout invariants:** Rank-0 header checks must throw through
+> `RunOnIORank` (which broadcasts error messages before raising) so peer ranks
+> never hang inside `MPI_Bcast`. The reader also assumes the 8-byte timestep is
+> written first by rank 0 (`LocalPropertyOutput.cc`), enforced by a
+> `static_assert` on `IOCommunicator::IO_RANK`.
 
 ## Validation rules
 

@@ -1,23 +1,22 @@
 # HemeLB documentation
 
-> [!NOTE]
-> These guides apply to `fix/hemelb-improvements`: **XML version 5**,
-> **pressure in mmHg**, **stress/traction in Pa**, and **extraction/checkpoint
-> version 5** (the Python reader accepts extraction versions 4 and 5). Other
-> branches may use different formats or units—check `git branch --show-current`
-> before following a guide.
+These guides describe the `fix/hemelb-improvements` branch: XML version 5,
+pressure in mmHg, stress and traction in Pa, and extraction/checkpoint version
+5 (the Python reader accepts extraction versions 4 and 5). Other branches may
+use different versions or units, so always match the documentation to the
+branch you built.
 
-## Recommended reading path
+## Getting started in order
 
 1. [Install HemeLB and its tools](user/install.md).
 2. [Run the quick-start cylinder example](user/getting-started.md) and inspect the output.
 3. [Generate a geometry](user/geometry-tool.md) from your own STL surface.
 4. [Configure the simulation](user/XmlConfiguration.md) (boundaries, units, and field output).
-5. [Run the simulation](user/main-application.md#run) (using `hemelb-confcheck --check-geometry` first).
-6. [Analyse and export results](user/python-tools.md) in Python, CSV, VTU, or XDMF for ParaView.
+5. [Run the simulation](user/main-application.md#run).
+6. [Analyse and export results](user/python-tools.md) for CSV, Python, or ParaView.
 7. *(Optional)* [Save and resume checkpoints](user/checkpoints.md) across runs or MPI rank counts.
 
-## All guides
+## Reference guides
 
 | Task | Guide |
 | :--- | :--- |
@@ -32,12 +31,9 @@
 
 ## Files and units
 
-All physical inputs and outputs on this branch follow consistent units while
-the solver computes internally in lattice units:
-
-- **Pressure:** `mmHg` (gradients in `mmHg/m`)
-- **Stress and traction:** `Pa`
-- **Velocity:** `m/s` · **Length:** `m` · **Time:** `s` · **Phase:** `rad`
+Physical inputs and outputs use `mmHg` for pressure (`mmHg/m` for gradients),
+`Pa` for stress and traction, `m/s` for velocity, `m` for length, `s` for
+time, and `rad` for phase. The solver computes internally in lattice units.
 
 | File | Purpose | Units and conventions |
 | :--- | :--- | :--- |
@@ -48,9 +44,8 @@ the solver computes internally in lattice units:
 | `.xtr` | Extracted fields or checkpoints | Version 5 output; velocity in `m/s`, pressure in `mmHg`, integer grid coordinates |
 | `.off` | Companion extraction offsets | Byte offsets per writer MPI rank; required when loading checkpoints |
 
-A standard run creates `report.txt`, `report.xml`, and `Extracted/` inside the
-`-out` directory. Field files are written only when `<properties>` requests
-them; see [Build and run](user/main-application.md#run).
+A standard run writes `report.txt`, `report.xml`, and `Extracted/` inside the
+`-out` directory. Field files appear only when `<properties>` requests them.
 
 ## Glossary
 
@@ -60,10 +55,10 @@ them; see [Build and run](user/main-application.md#run).
 | **Voxel size** | Physical distance between neighbouring lattice sites |
 | **Block** | A cubic group of sites distributed across MPI ranks (8×8×8 sites from the geometry tool) |
 | **Iolet** | An inlet or outlet defined by its position, inward normal, and boundary condition |
-| **Seed point** | A point strictly inside the fluid region used to keep the matching surface component during geometry generation |
+| **Seed point** | A point inside the fluid region used to keep the right surface piece during geometry setup |
 | **MPI rank** | One parallel process in a solver run |
 | **Extraction** | Physical fields sampled at selected sites and timesteps |
-| **Checkpoint** | Double-precision fluid distributions saved for restarting a run (keep the matching `.off` file) |
+| **Checkpoint** | Double-precision fluid distributions saved for resuming a run (keep the matching `.off` file) |
 
 ## For developers
 

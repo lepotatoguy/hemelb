@@ -28,9 +28,13 @@ descriptive `Exception` naming the offending block/site on any violation:
   in a block are rejected. Non-finite wall/iolet cut distances and non-finite
   wall normals are rejected.
 
-`LookupTree.cc` uses a 32-bit node counter and 16-bit block coordinates; real
-capacity is additionally bounded by dense block metadata, header size limits,
-and host memory.
+> [!IMPORTANT]
+> **Reader limits & invariants:** Compressed blocks are capped at `64 MiB`
+> (`MAX_GMY_BUFFER_SIZE`); larger blocks are rejected rather than hanging.
+> `XdrMemReader` enforces bounds checks in **all** build types (never downgrade
+> these to debug-only `HASSERT`). `LookupTree.cc` uses a 32-bit node counter
+> and 16-bit block coordinates, bounded further by dense block metadata, header
+> limits, and host memory.
 
 ## Geometry writer (`geometry-tool`)
 

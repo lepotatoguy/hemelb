@@ -3,23 +3,15 @@
 [![Main application](https://github.com/lepotatoguy/hemelb/actions/workflows/main-app.yml/badge.svg?branch=fix%2Fhemelb-improvements)](https://github.com/lepotatoguy/hemelb/actions/workflows/main-app.yml)
 [![Python tools](https://github.com/lepotatoguy/hemelb/actions/workflows/py-hemetools.yml/badge.svg?branch=fix%2Fhemelb-improvements)](https://github.com/lepotatoguy/hemelb/actions/workflows/py-hemetools.yml)
 [![Geometry tool](https://github.com/lepotatoguy/hemelb/actions/workflows/gmy-tool.yml/badge.svg?branch=fix%2Fhemelb-improvements)](https://github.com/lepotatoguy/hemelb/actions/workflows/gmy-tool.yml)
-[![Install script](https://github.com/lepotatoguy/hemelb/actions/workflows/install-script.yml/badge.svg?branch=fix%2Fhemelb-improvements)](https://github.com/lepotatoguy/hemelb/actions/workflows/install-script.yml)
 
-HemeLB simulates fluid flow through complex geometries—such as vascular
+HemeLB simulates fluid flow through complex geometries—such as blood vessel
 networks—using the lattice Boltzmann method and MPI. The geometry tool turns
-an STL surface into solver inputs (`.gmy` and `.xml`), and the Python tools
-inspect and convert simulation outputs for analysis and ParaView.
+an STL surface into solver inputs, and the Python tools export results for
+analysis and ParaView.
 
-> [!NOTE]
-> This fork's `fix/hemelb-improvements` branch uses **XML version 5**,
-> **pressure in mmHg**, **stress/traction in Pa**, and **extraction/checkpoint
-> version 5**. Always follow the documentation from the branch you build;
-> configuration schemas and units can differ between branches. See the
-> [changelog](CHANGELOG.md) for everything changed on this branch.
-
-New to HemeLB? The [step-by-step guide](https://lepotatoguy.github.io/hemelb/improved.html)
-walks through installing, running the bundled example, and viewing results in
-ParaView.
+New to HemeLB? Start with the [step-by-step guide](https://lepotatoguy.github.io/hemelb/improved.html),
+which walks through installing, running the bundled example, and viewing
+results in ParaView.
 
 ## Quick install
 
@@ -31,19 +23,17 @@ cd hemelb
 Scripts/install_hemelb.sh
 ```
 
-By default, the script installs the solver into `~/.local/hemelb`, runs
-`hemelb-tests` and `ctest`, and creates a `gmy-tool` conda environment with
-the geometry and Python tools. Pass `--no-system-deps` to skip Homebrew/apt or
-`--no-gmy-tool` for a solver-only install.
-
-Activate both tools before running:
+The script builds HemeLB into `~/.local/hemelb`, runs its test suite, and
+installs the geometry and Python tools into a conda environment called
+`gmy-tool` (pass `--no-gmy-tool` for a solver-only install, or
+`--no-system-deps` to use existing system packages).
 
 ```sh
 export PATH="$HOME/.local/hemelb/bin:$PATH"
 conda activate gmy-tool
 ```
 
-Then run the [quick-start walkthrough](doc/user/getting-started.md) using the
+Next, run the [quick-start walkthrough](doc/user/getting-started.md) with the
 bundled cylinder case in [examples/](examples/README.md).
 
 ## Documentation
@@ -58,12 +48,12 @@ bundled cylinder case in [examples/](examples/README.md).
 | Save and resume simulations across MPI rank counts | [Checkpoint workflow](doc/user/checkpoints.md) |
 | Inspect results in Python or export for ParaView | [Python tools](doc/user/python-tools.md) |
 | Diagnose common setup or runtime errors | [Troubleshooting](doc/user/troubleshooting.md) |
-| Run test suites or inspect internals and file formats | [Developer guide](doc/dev/README.md) |
+| Run tests or inspect internals and file formats | [Developer guide](doc/dev/README.md) |
 
-See the [documentation index](doc/README.md) for a full map of guides, file
-extensions, units, and glossary terms. The older HemeLB Made Easy
-[tutorial](https://docs.google.com/document/d/1_3WR3MR7mFyE9LxzcSeXy--G3qgnA3TBxO8aDqUDW2Q/edit?usp=sharing)
-may reference different installation steps or file formats.
+See the [documentation index](doc/README.md) for file extensions, units, and
+glossary terms, and [CHANGELOG.md](CHANGELOG.md) for what changed on this
+branch (XML v5, pressure in mmHg, extraction v5). For background on manual
+upstream setups, see the community [setup guide](https://docs.google.com/document/d/1_3WR3MR7mFyE9LxzcSeXy--G3qgnA3TBxO8aDqUDW2Q/edit?usp=sharing).
 
 ## Project and license
 

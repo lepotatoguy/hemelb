@@ -1,10 +1,10 @@
 # Installing HemeLB on macOS or Linux
 
-`Scripts/install_hemelb.sh` performs a complete, non-interactive installation
-of the HemeLB solver, geometry tool, and Python tools on **macOS** (Apple
-Silicon and Intel) and **Debian/Ubuntu Linux**.
+`Scripts/install_hemelb.sh` installs the HemeLB solver, geometry tool, and
+Python tools on **macOS** (Apple Silicon and Intel) and **Debian/Ubuntu
+Linux**.
 
-## Quick start
+## Install
 
 ```sh
 git clone -b fix/hemelb-improvements https://github.com/lepotatoguy/hemelb.git
@@ -12,131 +12,105 @@ cd hemelb
 Scripts/install_hemelb.sh
 ```
 
-You need `git` and an internet connection. On macOS, running `git` for the
-first time prompts to install the Xcode Command Line Tools, which the build
-requires. The script builds from the checkout you run it in—check
-`git branch --show-current` first.
+You need `git` and an internet connection. On macOS, if running `git` asks to
+install the Xcode Command Line Tools, accept it and run the script again.
 
-### What the script does by default
+> [!TIP]
+> If a conda environment named `gmy-tool` already exists, the installer stops
+> instead of overwriting it. Pass `--force-env` to replace it or
+> `--env-name hemelb-tools` to create a separate one.
 
-1. **System packages:** Installs missing packages via Homebrew on macOS (or
-   installs Homebrew if absent) or via `apt` on Debian/Ubuntu (using `sudo`).
-   Already-installed tools (`cmake`, `git`, `pkg-config`, MPI) are left
-   untouched so Homebrew does not trigger unnecessary source upgrades.
-2. **Solver build and tests:** Compiles HemeLB and any missing C++ dependencies
-   (such as ParMETIS or TinyXML) into `~/.local/hemelb`, then runs both
-   `hemelb-tests` and `ctest` (`confcheck-four-cube` and `checkpoint-restart-mpi`).
-3. **Tools environment:** Installs Miniforge into `~/miniforge3` if conda is
-   missing (verifying the versioned installer's `.sha256` checksum), creates a
-   locked `gmy-tool` conda environment from `geometry-tool/conda-lock/`, and
-   installs `python-tools` and `geometry-tool`.
+By default, the script:
+1. Installs missing system packages via Homebrew (macOS) or `apt` (Linux,
+   using `sudo`). Already-installed tools are left untouched.
+2. Builds HemeLB and any missing C++ dependencies into `~/.local/hemelb`, then
+   runs `hemelb-tests` and `ctest`.
+3. Installs Miniforge into `~/miniforge3` if conda is not installed, creates a
+   locked conda environment named `gmy-tool`, and installs the geometry and
+   Python tools into it.
+
+## Activate and verify
+
+```sh
+export PATH="$HOME/.local/hemelb/bin:$PATH"   # add to your shell profile
+conda activate gmy-tool                        # for hlb-gmy-gui, hlb-gmy-cli, hlb-*
+
+command -v hemelb hemelb-confcheck
+hemelb-tests
+hlb-gmy-cli --help
+```
+
+Now follow [Quick start](getting-started.md) to run the bundled cylinder
+example.
 
 > [!IMPORTANT]
-> Keep the solver and geometry-tool environments separate. On Apple Silicon,
-> the solver builds natively (`arm64`) while the locked `gmy-tool` environment
-> runs `osx-64` under Rosetta 2. Do not configure a native solver build from
-> inside the `gmy-tool` conda environment.
+> On **Apple Silicon**, `hemelb` builds natively (`arm64`) while `gmy-tool`
+> runs under Rosetta 2 (`osx-64`). Keep them separate: run `conda deactivate`
+> before configuring any manual native solver build, or you will hit
+> architecture/linker errors.
 
 ## Options
 
-Run `Scripts/install_hemelb.sh --help` for the live summary.
+Run `Scripts/install_hemelb.sh --help` for the full list.
 
 | Option | Effect |
 | :--- | :--- |
 | `--prefix DIR` | Install HemeLB into `DIR` instead of `~/.local/hemelb` |
 | `--jobs N` | Parallel build jobs (defaults to CPU count) |
 | `--env-name NAME` | Conda environment name (default: `gmy-tool`) |
-| `--env-prefix DIR` | Create the conda environment at a path instead of by name |
-| `--force-env` | Remove and recreate an existing conda environment instead of stopping |
+| `--env-prefix DIR` | Create the conda environment at a chosen directory instead of by name |
+| `--force-env` | Replace an existing conda environment instead of stopping |
 | `--cmake-arg ARG` | Forward an extra argument to CMake (may be repeated) |
 | `--no-gui` | Skip macOS GUI launcher setup (keeps GUI dependencies) |
 | `--no-gmy-tool` | Build HemeLB only; skip conda, geometry tool, and Python tools |
-| `--no-system-deps` | Skip Homebrew/apt/Open MPI setup and use existing system packages |
-| `--no-tests` | Skip running `hemelb-tests` and `ctest` (tests are still built) |
+| `--no-system-deps` | Skip Homebrew/apt setup and use packages already installed |
+| `--no-tests` | Skip running `hemelb-tests` and `ctest` (tests still build) |
 
-Example with a custom environment name and parallel job count:
+Example with a custom environment name and 4 build jobs:
 
 ```sh
 Scripts/install_hemelb.sh --env-name hemelb-tools --jobs 4
 conda activate hemelb-tools
 ```
 
-For `--env-prefix`, activate the directory path instead of a name. Use
-`--no-gmy-tool` on headless servers or clusters where you already have prepared
-`.gmy` and `.xml` inputs.
-
-## Activate after installation
-
-```sh
-export PATH="$HOME/.local/hemelb/bin:$PATH"   # add to your shell profile
-conda activate gmy-tool                        # for hlb-gmy-gui, hlb-gmy-cli, hlb-*
-mpirun -n 4 hemelb -in input.xml -out results
-```
-
-## Verify the installation
-
-```sh
-command -v hemelb hemelb-confcheck
-hemelb-tests
-conda activate gmy-tool
-hlb-gmy-cli --help
-hlb-dump-extracted-properties --help
-```
-
-Substitute your custom environment name if you changed it. Unless `--no-tests`
-was passed, the installer has already run both `hemelb-tests` and `ctest`
-(including `checkpoint-restart-mpi`). To re-run `ctest` later, see
-[Build and run — Test](main-application.md#test).
-
-## Platform notes
-
-The install script handles each of these automatically; they are documented
-here for manual builds.
-
-- **Intel macOS (`x86_64`) Open MPI:** Homebrew no longer ships precompiled
-  `x86_64` macOS bottles for `open-mpi` or `boost`. When `mpicxx`/`mpirun` is
-  absent on Intel macOS, the script installs precompiled `conda-forge` Open MPI
-  into `$PREFIX/openmpi` (wrapping `mpirun`/`mpiexec` in `$PREFIX/bin` and
-  pointing `OMPI_CC`/`OMPI_CXX` at AppleClang) and lets HemeLB's CMake build
-  Boost headers, ParMETIS/METIS, TinyXML, and CTemplate.
-- **Apple Silicon (`arm64`) Rosetta 2:** VMTK 1.5 is published only for
-  `osx-64` and `linux-64`. On Apple Silicon, the `gmy-tool` environment uses
-  `CONDA_SUBDIR=osx-64` under Rosetta 2 (installed automatically if needed) and
-  points `CC`/`CXX`/`SDKROOT` directly at the resolved Xcode CLT compilers with
-  `-arch x86_64` so Rosetta builds do not trip over `arm64`-only `libxcrun`.
-- **CMake 4 compatibility:** Bundled ParMETIS 4.0.2 is configured with
-  `CMAKE_POLICY_VERSION_MINIMUM=3.5`, and top-level CMake enables `CMP0135` and
-  `CMP0167` (with a header-only `Boost::headers` fallback for Boost 1.77).
-- **One CMake pass:** Super-build dependencies compiled from source (such as
-  TinyXML) are found by the solver configure step in the same run.
-- **CGAL 5.6 with modern Clang:** The geometry tool requires CGAL 5 (CGAL 6
-  removed a needed header). Its CMake searches `$CONDA_PREFIX` first and builds
-  against a build-local patched copy of `CGAL/boost/graph/iterator.h` without
-  modifying the conda environment.
-- **Optional VMTK & pip builds:** VMTK 1.5 is used when present in the conda
-  environment; when absent (for example on Python 3.12/3.13 or native ARM64),
-  the geometry tool falls back to a pure-VTK boundary-loop capper. A plain
-  `pip install './geometry-tool[gui]'` works without editing `setup.py`; the
-  installer still passes `--no-deps --no-build-isolation` to preserve every
-  conda-locked build.
-- **Locked package versions:** `geometry-tool/conda-lock/<platform>.txt` pins
-  every conda package to an exact build (see [INSTALL](../../INSTALL) for pin
-  sources and bundled C++ versions). System compilers, CMake, and MPI come from
-  Homebrew/apt and are not pinned by this repository.
-- **macOS GUI launcher:** `hlb-gmy-gui` requires a framework Python build on
-  macOS. The locked `osx-64` environment includes `python.app=1.4`, and the
-  script runs `geometry-tool/macos-fix-gui-launcher.py` so `hlb-gmy-gui` opens
-  windows directly.
+Use `--no-gmy-tool` when you only need the solver (for example on a server
+where `.gmy` and `.xml` inputs are prepared elsewhere).
 
 ## Uninstall
-
-Remove the solver prefix and conda environment (adjust paths/names if you
-customised them; simulation outputs elsewhere are untouched):
 
 ```sh
 rm -rf ~/.local/hemelb
 conda env remove -n gmy-tool
 ```
+
+Adjust the path or environment name if you customised them; simulation outputs
+stored elsewhere are unaffected.
+
+## Platform notes (for manual builds)
+
+The install script handles all of these automatically; they are only needed if
+you build manually.
+
+- **Apple Silicon (`arm64`):** The solver builds natively while `gmy-tool`
+  uses the `osx-64` conda lock under Rosetta 2 (because VMTK 1.5 is x86_64
+  only). Keep the native solver build separate from the `gmy-tool` conda
+  environment.
+- **Intel macOS (`x86_64`):** Because Homebrew no longer distributes `x86_64`
+  macOS bottles for `open-mpi` or `boost`, the script installs precompiled
+  `conda-forge` Open MPI into `$PREFIX/openmpi` (with `mpirun`/`mpiexec`
+  wrappers in `$PREFIX/bin`) when MPI is absent, and lets CMake build Boost
+  headers, ParMETIS, TinyXML, and CTemplate.
+- **macOS GUI launcher:** `hlb-gmy-gui` needs a framework Python build on
+  macOS. The locked `osx-64` environment includes `python.app=1.4`, and the
+  script runs `geometry-tool/macos-fix-gui-launcher.py`.
+- **Optional VMTK & CGAL 5:** VMTK is used when installed in conda; when
+  absent (e.g. Python 3.12/3.13 or native ARM64), the geometry tool falls back
+  to pure-VTK capping. Its CMake searches `$CONDA_PREFIX` first for CGAL 5 and
+  compiles against a build-local patched copy of `CGAL/boost/graph/iterator.h`.
+- **Reproducibility & CMake 4:** `geometry-tool/conda-lock/<platform>.txt`
+  pins every conda package (see [INSTALL](../../INSTALL) for pin sources),
+  Miniforge downloads verify versioned `.sha256` checksums, and CMake 4
+  compatibility is handled in one configure pass.
 
 ## Next steps
 

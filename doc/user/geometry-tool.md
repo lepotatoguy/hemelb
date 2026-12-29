@@ -34,12 +34,10 @@ The repository pins a complete conda environment in
 need a C++20 compiler (Xcode Command Line Tools on macOS, `build-essential` on
 Ubuntu).
 
-> [!NOTE]
-> **VMTK is optional.** When VMTK 1.5 is installed (as in the locked Python
-> 3.8–3.11 conda environments for `linux-64` and `osx-64`), the tool uses VMTK
-> for surface capping. When VMTK is absent (for example on Python 3.12/3.13 or
-> native Apple Silicon environments), `OutputGeneration` automatically falls
-> back to a pure-VTK boundary-loop capper.
+VMTK 1.5 is used automatically when installed (as in the locked Python 3.8–3.11
+conda environments for `linux-64` and `osx-64`). When VMTK is absent (such as
+on Python 3.12/3.13 or native Apple Silicon), the tool falls back to a
+pure-VTK boundary-loop capper.
 
 Run from the repository root and choose the matching platform lock. On Apple
 Silicon, install Rosetta 2 first if absent and create the `osx-64` environment:
@@ -148,10 +146,14 @@ axis-aligned views.
 6. Click **Save Profile** to store a `.pr2` file for scripted runs with
    `hlb-gmy-cli`.
 
-> [!NOTE]
-> The **DEBUG** button (Python debugger) appears only when `hlb-gmy-gui` is
-> launched from a terminal. The preview remains empty until an STL loads; do
-> not ignore VTK reader errors if loading fails.
+> [!TIP]
+> Clicking **Place** for the seed point picks a point **on the outer surface**.
+> Always nudge its `(x, y, z)` coordinates slightly so the seed lies strictly
+> **inside** the fluid volume.
+
+The **DEBUG** button (Python debugger) appears only when `hlb-gmy-gui` is
+launched from a terminal. The preview remains empty until an STL loads; do not
+ignore VTK reader errors if loading fails.
 
 ## Preparing the surface: closed or open
 
@@ -172,19 +174,11 @@ voxel size):
 | Exactly at vessel ends | 31,600 fluid sites, 316 inlet, 316 outlet | Identical |
 | `0.5 mm` beyond vessel ends | 31,600 fluid sites, **0 inlet / 0 outlet** | Identical |
 
-Practical rules:
-
-- **Place an iolet on every flow opening.** Any open end without an iolet is
-  capped as a solid wall silently.
-- **Place iolets at or slightly inside the ends** with normals pointing into
-  the fluid. Slightly inset iolets cut cleanly past irregular end caps; iolets
-  outside the vessel trigger a `"lies outside the vessel"` warning.
-- **Size iolet radii comfortably larger than the local vessel radius.** An
-  iolet that misses the wall warns `"does not reach the surface"`, and one
-  barely reaching the wall (`> 0.9 × radius`) warns `"only just reaches the
-  surface"`.
-- **Inspect unintended wall holes:** holes in the vessel wall are also capped
-  as wall.
+> [!WARNING]
+> Every flow opening needs an iolet placed at (or slightly inside) the vessel
+> end, with a radius comfortably larger than the local vessel radius. An open
+> end without an iolet—or an iolet placed outside the vessel—is silently
+> capped as a solid wall, leaving that branch with no flow.
 
 ## Run the command-line generator
 
@@ -256,11 +250,12 @@ hlb-gmy-cli PROFILE [--stl PATH] [--stl-units {m,mm,um}] [--seed X Y Z]
 | `visualisation` | Fixed defaults |
 | `initialconditions` | Uniform pressure `0 mmHg` |
 
-> [!TIP]
-> Generated XML contains no `<properties>` section, so HemeLB writes no field
-> files until you add one (see [XML configuration](XmlConfiguration.md#extracted-properties)).
-> If you use velocity inlets, make sure your HemeLB executable was compiled
-> with `-DHEMELB_INLET_BOUNDARY=LADDIOLET`.
+> [!IMPORTANT]
+> Generated XML has **no `<properties>` section** by default, so HemeLB
+> writes no `.xtr` field files until you add one (see
+> [XML configuration](XmlConfiguration.md#extracted-properties)). If you use
+> velocity inlets, make sure your HemeLB binary was compiled with
+> `-DHEMELB_INLET_BOUNDARY=LADDIOLET`.
 
 ### Verify the generated files
 
@@ -278,9 +273,11 @@ mpirun -n 4 hemelb -in output.xml -out results
 - **Iolet position & radius:** ensure every iolet cuts cleanly across the full
   cross-section (especially on non-circular vessels, where the nearest-wall
   check only inspects the closest point).
-- **Units mismatch on `--voxel`:** `--voxel` is always in **metres**. Reading
-  a millimetre STL as metres (`--stl-units m`) inflates the grid 1,000× and
-  fails with `"Geometry header is too large for the file writer"`.
+> [!CAUTION]
+> `--voxel` is always in **metres**, regardless of your STL units. Reading a
+> millimetre STL with `--stl-units m` inflates the grid 1,000× and fails with
+> `"Geometry header is too large for the file writer"` (or exhausts memory).
+
 - **Time step & stability:** changing voxel size does not adjust
   `TimeStepSeconds`; verify `tau` with `hemelb-confcheck`.
 - **Existing output directories:** output folders must exist before running.

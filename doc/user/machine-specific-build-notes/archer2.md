@@ -1,10 +1,10 @@
 # Building on ARCHER2
 
 > [!WARNING]
-> These notes are historical (written December 2021) and have not been
-> re-verified against current ARCHER2 modules. Check `module avail` and
-> [ARCHER2 documentation](https://docs.archer2.ac.uk) first. HemeLB requires a
-> **C++20** compiler (GCC 11 or newer) and Boost headers `>= 1.77`.
+> These notes were written in December 2021 and have not been re-verified
+> against current ARCHER2 modules. Check `module avail` and
+> [ARCHER2 documentation](https://docs.archer2.ac.uk) first—HemeLB requires a
+> C++20 compiler (GCC 11+) and Boost headers `>= 1.77`.
 
 ```sh
 module load cmake/3.21.3

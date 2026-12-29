@@ -62,8 +62,11 @@ mpirun -n 4 build-code/tests/mpi_redblood_tests
 
 ### Geometry tool & Python tools
 
-Activate the installed environment first and run geometry tests from
-`geometry-tool/tests/` (so Python imports the installed compiled extension):
+> [!TIP]
+> Always run geometry tests from `geometry-tool/tests/` (running from
+> `geometry-tool/` shadows the installed compiled extension with the source
+> tree), and always pass an **absolute** path for `HEMELB_TESTS_DIR` when
+> running `tox` in `python-tools/`.
 
 ```sh
 cd geometry-tool/tests

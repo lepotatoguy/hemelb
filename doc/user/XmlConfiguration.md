@@ -3,10 +3,10 @@
 This reference documents fluid simulation inputs on `fix/hemelb-improvements`.
 
 > [!IMPORTANT]
-> The solver requires `<hemelbsettings version="5">` and uses **mmHg** for
-> pressures (**mmHg/m** for pressure gradients) and **Pa** for stress and
-> traction. Do not substitute Pa pressures or XML files from another branch
-> without verifying its schema and units.
+> This branch requires `<hemelbsettings version="5">` and uses **`mmHg`** for
+> pressures (**`mmHg/m`** for gradients) and **`Pa`** for stress and traction.
+> Do not enter pressures in Pa or reuse XML files from another branch without
+> checking its units and version.
 
 Start from the runnable [examples/first-run.xml](../../examples/first-run.xml)
 and the [quick-start walkthrough](getting-started.md). Before launching MPI,
@@ -17,9 +17,11 @@ hemelb-confcheck input.xml                   # XML syntax, units, boundaries, an
 hemelb-confcheck --check-geometry input.xml  # Also loads .gmy and verifies inlet/outlet IDs
 ```
 
-`hemelb-confcheck` prints `voxel_size`, `step_length`, `steps`, viscosity,
-density, iolet counts, and the LBM relaxation time `tau`—exiting non-zero if
-`tau <= 0.5` (unstable) and warning if `tau < 0.52` or `tau > 2.0`.
+> [!TIP]
+> Run `hemelb-confcheck --check-geometry input.xml` before launching MPI: it
+> prints `voxel_size`, `step_length`, viscosity, density, iolet counts, and
+> the LBM relaxation time `tau` (failing if `tau <= 0.5` and warning if
+> `tau < 0.52` or `tau > 2.0`) so you catch unstable grids before a run starts.
 
 ## Structure and units
 
@@ -73,9 +75,12 @@ compression, and site records at startup; see
 ## Inlets and outlets
 
 Each `<inlet>` or `<outlet>` defines `<position>`, `<normal>` (non-zero,
-unit-length, pointing into the fluid), and `<condition>`. Elements are indexed
-from `0` in document order to match the iolet IDs stored in the `.gmy` file—do
-not reorder them.
+unit-length, pointing into the fluid), and `<condition>`.
+
+> [!WARNING]
+> Do **not** reorder `<inlet>` or `<outlet>` blocks after generating the `.gmy`
+> file. HemeLB matches them by 0-based position (`0, 1, 2, ...`), not by name,
+> so reordering silently swaps boundary conditions between openings.
 
 ```xml
 <inlet>
@@ -234,7 +239,11 @@ from the header; see [Extraction format](../dev/file-formats/extraction.md).
 - `<incompressibility />` monitors density/incompressibility checks.
 - `<steady_flow_convergence>` compares relative velocity change against the
   reference `value`; set `terminate="false"` to log without stopping early.
-  Do not rely on steady-flow convergence for pulsatile flows.
+
+> [!WARNING]
+> `<steady_flow_convergence terminate="true">` is for **steady flows only**.
+> Do not enable early termination on pulsatile or cardiac flows, or HemeLB can
+> stop the simulation mid-cycle.
 
 ## Optional models
 

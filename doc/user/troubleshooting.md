@@ -59,9 +59,9 @@ code-only layouts.
 | MPI launcher cannot start ranks | Check scheduler allocation and ensure `mpirun` matches the MPI linked into `hemelb` (on small hosts with Open MPI, add `--oversubscribe`) |
 
 > [!TIP]
-> Run `hemelb-confcheck --check-geometry input.xml` before launching MPI to
-> catch XML syntax, boundary mismatches, unstable `tau`, missing `.gmy` files,
-> and iolet ID mismatches in one step.
+> Run `hemelb-confcheck --check-geometry input.xml` before launching MPI—it
+> checks XML syntax, unit strings, boundary-model compatibility, LBM `tau`,
+> `.gmy` readability, and iolet IDs in one step.
 
 ## Results and restarts
 

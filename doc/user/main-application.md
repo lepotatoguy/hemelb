@@ -113,9 +113,20 @@ mpirun -n 2 hemelb -in input.xml -out results
   relative to the current working directory and must not already exist.
 - Runs write `report.txt`, `report.xml`, and (when `<properties>` is present)
   `Extracted/`. Pressure is in **mmHg** on this branch.
-- MPI ranks cannot exceed the number of blocks containing fluid (HemeLB prints
-  both counts if exceeded). On clusters, run inside a scheduler allocation
-  using the MPI launcher matching the build.
+
+> [!IMPORTANT]
+> The MPI launcher (`mpirun` / `srun`) must come from the **same MPI
+> installation** used to compile `hemelb`, and the rank count cannot exceed
+> the number of fluid-containing blocks in the `.gmy` (HemeLB prints both
+> counts if exceeded).
+
+On HPC clusters, run inside a scheduler allocation with your site's MPI
+launcher.
+
+> [!TIP]
+> On a laptop or VM with fewer CPU cores than requested MPI ranks, Open MPI
+> may refuse to launch with a "not enough slots" error. Pass `--oversubscribe`
+> to `mpirun` (or set `MPIRUN_FLAGS=--oversubscribe` when running `ctest`).
 
 ## Test
 

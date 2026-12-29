@@ -4,10 +4,9 @@ Pass options to CMake with `-D` (for example `-DHEMELB_LATTICE=D3Q19`) or
 inspect them interactively with `ccmake build`. Definitions live in
 `CMake/GlobalOptions.cmake` and `CMake/HemeLbOptions.cmake`.
 
-> [!NOTE]
-> Most users only need the defaults. Because the lattice, collision kernel,
-> and boundary implementations are compiled in, switching models requires a
-> separate build directory (use `HEMELB_EXECUTABLE` to distinguish binaries).
+Most users only need the defaults. Because the lattice, collision kernel, and
+boundary implementations are compiled in, switching models requires a separate
+build directory (use `HEMELB_EXECUTABLE` to distinguish binaries).
 
 For build layouts and generators, see [Build and run](main-application.md).
 
@@ -41,10 +40,12 @@ For build layouts and generators, see [Build and run](main-application.md).
 | `HEMELB_STENCIL` *(RBC)* | `FourPoint` | `TwoPoint`, `ThreePoint`, `FourPoint`, `CosineApprox` |
 | `HEMELB_USE_VELOCITY_WEIGHTS_FILE` | `OFF` | Enable per-site weights for `subtype="file"` velocity inlets ([guide](non-cylindrical-velocity-inlets.md)) |
 
-`NASHZEROTHORDERPRESSUREIOLET` accepts XML **pressure** conditions; `LADDIOLET`
-accepts XML **velocity** conditions. Mismatches fail in both `hemelb` and
-`hemelb-confcheck` with `"XML configuration for inlet ... not consistent with
-compile-time choice of boundary condition"`.
+> [!IMPORTANT]
+> The lattice, collision kernel, and inlet/outlet boundaries are compiled into
+> the executable: `NASHZEROTHORDERPRESSUREIOLET` requires XML **pressure**
+> conditions, and `LADDIOLET` requires XML **velocity** conditions. Switching
+> models requires a separate build directory (use `-DHEMELB_EXECUTABLE=...` to
+> give each binary a distinct name).
 
 ### Example: velocity inlet, pressure outlet
 
@@ -80,6 +81,12 @@ cmake --build build-vel -j 4
 | `HEMELB_POINTPOINT_IMPLEMENTATION` | `Coalesce` | MPI point-to-point strategy: `Coalesce`, `Separated`, or `Immediate` |
 | `HEMELB_GATHERS_IMPLEMENTATION`, `HEMELB_ALLTOALL_IMPLEMENTATION` | `Separated` | `Separated` or `ViaPointPoint` |
 | `HEMELB_SEPARATE_CONCERNS` | `OFF` | Separate communication per concern |
+
+> [!TIP]
+> Always set `-DHEMELB_SUBPROJECT_MAKE_JOBS=4` (or your core count) in a super
+> build—leaving it at the default `1` makes C++ compilation single-threaded.
+> On shared HPC login nodes, keep it modest (e.g. `4`) so you don't hit
+> per-user process limits.
 
 ## How dependencies are found
 

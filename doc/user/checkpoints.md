@@ -5,9 +5,7 @@ extraction format version 5 alongside a companion `.off` offset file. You can
 resume a simulation on a **different number of MPI ranks** as long as the
 geometry and lattice match.
 
-> [!NOTE]
-> This guide covers fluid checkpoints. Restoring resolved red blood cell or
-> colloid state is not covered here.
+This guide covers fluid checkpoints (not red blood cell or colloid state).
 
 ## Save checkpoints
 
@@ -53,13 +51,19 @@ hemelb-confcheck --check-geometry restart.xml
 mpirun -n 4 hemelb -in restart.xml -out resumed
 ```
 
-- `<steps value="200" />` sets the **final** timestep, so this resumes from
-  step 100 to step 200. Increase `<steps>` to run further.
-- Always pass a new `-out` directory.
-- Paths in `<checkpoint>` resolve relative to `restart.xml`. Supplying
-  `offsets="results/Extracted/checkpoint_.off"` is required here because the
-  default fallback replaces `.xtr` with `.off` (`checkpoint_100.off`), which
-  does not match the shared offset name.
+> [!NOTE]
+> `<steps value="200" />` sets the **final** timestep number, not how many
+> extra steps to run. Resuming from step 100 with `steps="200"` runs 100 more
+> steps (100 → 200); set `steps="300"` if you want 200 more steps.
+
+Always pass a new `-out` directory, and keep checkpoint paths relative to
+`restart.xml`.
+
+> [!IMPORTANT]
+> Always keep both `checkpoint_XXX.xtr` **and** the shared `checkpoint_.off`
+> file, and pass `offsets=".../checkpoint_.off"` explicitly. If `offsets` is
+> omitted, HemeLB looks for `checkpoint_XXX.off` instead of `checkpoint_.off`
+> and fails to open it.
 
 ## Select a specific saved timestep
 
@@ -88,8 +92,11 @@ cleanly without deadlocking).
 | Identical viscosity, boundary conditions, and collision kernel | **No — preserve original config & binary** |
 
 > [!WARNING]
-> Python support for reading extraction version 4 does **not** apply to native
-> checkpoint restarts: the solver requires version 5 checkpoints.
+> The checkpoint loader checks geometry and lattice metadata, **not** fluid
+> viscosity, boundary conditions, or the collision kernel. Keep the original
+> XML settings and solver binary so the restarted run continues the same
+> physics. (Version 5 checkpoints are required; Python v4 extraction support
+> does not apply to native restarts.)
 
 ## Next steps
 
